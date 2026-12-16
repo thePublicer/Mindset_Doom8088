@@ -52,8 +52,22 @@ typedef struct
 } task_t;
 
 
+#define TIMERINT 8
+
 #define MAX_TASKS 2
 #define MAX_SERVICE_RATE 0x10000L
+
+#if defined MINDSET
+// The Mindset has the 80186's timers and interrupt controller instead of an
+// 8253 and an 8259. The rates are still counted in 1193182 Hz.
+#define MINDSET_TICK			2983	// 2.5 ms
+#define MINDSET_DEFAULT_TICKS	22		// 55 ms
+
+#define EOI_80186				0xff22
+#define EndOfInterrupt()		outpw(EOI_80186, TIMERINT)
+#else
+#define EndOfInterrupt()		outp(0x20, 0x20)
+#endif
 
 static task_t tasks[MAX_TASKS];
 
@@ -81,6 +95,27 @@ static void TS_SetClockSpeed(int32_t speed)
 {
 	_disable();
 
+#if defined MINDSET
+	// The system timer's rate is a multiple of 2.5 ms
+	uint16_t ticks;
+	if (0 < speed && speed < MAX_SERVICE_RATE)
+	{
+		ticks = speed / MINDSET_TICK;
+		if (ticks == 0)
+			ticks = 1;
+		taskServiceRate = (int32_t)ticks * MINDSET_TICK;
+	}
+	else
+	{
+		ticks = MINDSET_DEFAULT_TICKS;
+		taskServiceRate = MAX_SERVICE_RATE;
+	}
+
+	union REGS regs;
+	regs.h.ah = 0x34;	// set system timer rate
+	regs.w.cx = ticks;
+	int86(0xee, &regs, &regs);
+#else
 	if (0 < speed && speed < MAX_SERVICE_RATE)
 		taskServiceRate = speed;
 	else
@@ -89,6 +124,7 @@ static void TS_SetClockSpeed(int32_t speed)
 	outp(0x43, 0x36);
 	outp(0x40, LOBYTE(taskServiceRate));
 	outp(0x40, HIBYTE(taskServiceRate));
+#endif
 
 	_enable();
 }
@@ -123,7 +159,7 @@ static void __interrupt __far TS_ServiceSchedule (void)
 		taskServiceCount &= 0xffff;
 		_chain_intr(OldInt8);
 	} else {
-		outp(0x20, 0x20);
+		EndOfInterrupt();
 	}
 }
 
@@ -133,8 +169,6 @@ static void __interrupt __far TS_ServiceSchedule (void)
 
    Sets up the task service routine.
 ---------------------------------------------------------------------*/
-
-#define TIMERINT 8
 
 static void TS_Startup(void)
 {

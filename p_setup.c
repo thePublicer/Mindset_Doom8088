@@ -260,9 +260,28 @@ static void P_LoadNodes (int16_t lump)
  *
  */
 
+static int16_t numthings;
+
+#if defined MINDSET
+#define NUM_SPARE_THINGS 8	// puffs, blood, missiles and drops
+#endif
+
 static void P_LoadThings(int16_t lump)
 {
 	_g_thingPoolSize = W_LumpLength(lump) / sizeof(mapthing_t);
+	numthings = _g_thingPoolSize;
+
+#if defined MINDSET
+	// Memory is tight, so only reserve room for the things of this skill level.
+	// P_NewMobj() allocates more when needed.
+	const mapthing_t __far* data = W_GetLumpByNum(lump);
+	_g_thingPoolSize = NUM_SPARE_THINGS;
+	for (int16_t i = 0; i < numthings; i++)
+		if (P_IsMapThingSpawned(&data[i]))
+			_g_thingPoolSize++;
+	Z_Free(data);
+#endif
+
 	_g_thingPool     = Z_CallocLevel(_g_thingPoolSize * sizeof(mobj_t));
 
 	for (int16_t i = 0; i < _g_thingPoolSize; i++)
@@ -274,7 +293,7 @@ static void P_LoadThings2(int16_t lump)
 {
     const mapthing_t __far* data = W_GetLumpByNum(lump);
 
-    for (int16_t i = 0; i < _g_thingPoolSize; i++)
+    for (int16_t i = 0; i < numthings; i++)
     {
         const mapthing_t __far* mt = &data[i];
 

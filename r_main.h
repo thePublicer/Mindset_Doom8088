@@ -65,7 +65,21 @@ extern fixed_t  viewcos, viewsin;
 
 extern angle_t viewangle;
 
-extern const uint8_t fullcolormap[256 * 34];
+#if defined MINDSET
+// Every color map is followed by a copy with the two colors of each dither pair
+// swapped, for the odd rows. To make up for the size, there's one for every two
+// light levels.
+#define COLORMAP_SIZE		512
+#define NUM_COLORMAPS		18
+#define COLORMAP_OFFSET(n)	(((n) >> 1) * COLORMAP_SIZE)
+#define FUZZ_COLORMAP		(17 * COLORMAP_SIZE)
+#else
+#define COLORMAP_SIZE		256
+#define NUM_COLORMAPS		34
+#define COLORMAP_OFFSET(n)	((n) * COLORMAP_SIZE)
+#endif
+
+extern const uint8_t fullcolormap[COLORMAP_SIZE * NUM_COLORMAPS];
 extern const uint8_t* fixedcolormap;
 
 extern int16_t   __far* textureheight; //needed for texture pegging (and TFE fix - killough)

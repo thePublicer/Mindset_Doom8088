@@ -1005,6 +1005,21 @@ static void P_SpawnPlayer(int16_t playerx, int16_t playery, int8_t playerangle)
 // Deaf monsters/do not react to sound.
 #define MTF_AMBUSH              8
 
+
+#if defined MINDSET
+boolean P_IsMapThingSpawned(const mapthing_t __far* mthing)
+{
+    if (mthing->type == 1)
+        return true;
+
+    return _g_gameskill == sk_baby || _g_gameskill == sk_easy ?
+            (mthing->options & MTF_EASY) != 0 :
+            _g_gameskill == sk_hard || _g_gameskill == sk_nightmare ?
+            (mthing->options & MTF_HARD) != 0 : (mthing->options & MTF_NORMAL) != 0;
+}
+#endif
+
+
 void P_SpawnMapThing(const mapthing_t __far* mthing)
 {
     int16_t     i;

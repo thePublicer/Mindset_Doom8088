@@ -72,6 +72,9 @@ Watch what it looks like on a real PC [here](https://www.youtube.com/watch?v=oAX
 ### Text mode 80x25 2 color mode
 ![Doom8088 in 2 colors](readme_imgs/doomt80x25m.png?raw=true)
 
+### Mindset 320x200 16 color mode, effective resolution 60x128
+![Doom8088 in 16 colors](readme_imgs/doommindset.png?raw=true)
+
 ## Controls:
 |Action                           |Keys         |
 |---------------------------------|-------------|
@@ -148,6 +151,40 @@ For debugging purposes, the Zone memory can be increased significantly this way.
 It's also possible to build a 16-bit version with Watcom: Run `setenvwc.bat` followed by `bwc16.bat`.
 
 
+The Mindset version has its own build script, see [below](#mindset).
+
 3) (Optional) Compress `DOOM8088.EXE` with [LZEXE](https://bellard.org/lzexe), just like all the other 16-bit id Software games.
 
 4) Doom8088 needs an IWAD file that has been preprocessed by [jWadUtil](https://github.com/FrenkelS/jWadUtil).
+
+## Mindset
+There's a version for the [Mindset](https://en.wikipedia.org/wiki/Mindset_(computer)), a 1984 computer with an 80186 that isn't IBM PC compatible enough for the other versions.
+
+|                        |Mindset II, 512 kB|M1001, 384 kB                                   |
+|------------------------|------------------|------------------------------------------------|
+|Levels that fit         |All               |E1M1, E1M8 and E1M9, so the game ends after E1M1|
+|Demo on the title screen|Yes               |No                                              |
+
+It needs a hard disk and DOS.
+
+**What's different?:**
+ - 16 colors out of 512. Each Doom color is a checkerboard of two of them
+ - Sound effects on the sound coprocessor: three at a time, with volume
+ - Joystick support, in either port: button 1 is fire and button 2 is use. The buttons of a mouse do the same
+
+**Building:**
+1) Install [Open Watcom](https://github.com/open-watcom/open-watcom-v2), set `WATCOM` to its directory and add its binaries to `PATH`.
+
+2) Run `./bmindset.sh`, or `./bmindset.sh 30` or `./bmindset.sh 120` for another level of detail. `DOOM8088.EXE` is in the directory `MINDSET`.
+
+3) Convert `DOOM1.WAD` of the VGA version of Doom8088: `python3 tools/mindwad.py DOOM1.WAD MINDSET/DOOMMIND.WAD`
+
+4) Copy `DOOM8088.EXE` and `DOOMMIND.WAD` to the same directory on the Mindset.
+
+Speed of `-timedemo demo3` on an emulated Mindset II:
+
+|Effective resolution|Frames per second|
+|--------------------|-----------------|
+|30x128              |2.9              |
+|60x128              |2.3              |
+|120x128             |1.7              |

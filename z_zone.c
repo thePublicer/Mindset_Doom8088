@@ -86,6 +86,7 @@ typedef char assertMemblockSize[sizeof(memblock_t) <= PARAGRAPH_SIZE ? 1 : -1];
 
 static memblock_t __far* mainzone_sentinal;
 static segment_t   mainzone_rover_segment;
+static uint32_t    zoneSize;
 
 
 static segment_t pointerToSegment(const memblock_t __far* ptr)
@@ -438,6 +439,13 @@ void Z_Init (void)
 		printf("Expanded:      0 bytes\n");
 
 	printf("%ld bytes allocated for zone\n", heapSize);
+	zoneSize = heapSize;
+}
+
+
+uint32_t Z_GetZoneSize(void)
+{
+	return zoneSize;
 }
 
 

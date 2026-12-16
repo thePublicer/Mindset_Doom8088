@@ -59,12 +59,22 @@
 
 #include "m_fixed.h"
 
+#if defined MINDSET
+#include "a_msfx.h"
+#define PCFX_Init		MSFX_Init
+#define PCFX_Shutdown	MSFX_Shutdown
+#else
 #include "a_pcfx.h"
+#endif
 
 #include "globdata.h"
 
 
+#if defined MINDSET
+#define MAX_CHANNELS    3
+#else
 #define MAX_CHANNELS    1
+#endif
 
 
 static int16_t firstsfx;
@@ -72,7 +82,6 @@ static int16_t firstsfx;
 
 int16_t I_StartSound(sfxenum_t id, int16_t channel, int16_t vol, int16_t sep)
 {
-	UNUSED(vol);
 	UNUSED(sep);
 
 	if (!(0 <= channel && channel < MAX_CHANNELS))
@@ -88,7 +97,12 @@ int16_t I_StartSound(sfxenum_t id, int16_t channel, int16_t vol, int16_t sep)
 //		return -1;
 
 	int16_t lumpnum = firstsfx + id;
+#if defined MINDSET
+	MSFX_Play(lumpnum, channel, vol);
+#else
+	UNUSED(vol);
 	PCFX_Play(lumpnum);
+#endif
 
 	return channel;
 }

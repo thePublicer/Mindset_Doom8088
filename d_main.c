@@ -124,9 +124,13 @@ static void D_BuildNewTiccmds(void)
     int16_t newtics = I_GetTime() - lastmadetic;
     lastmadetic += newtics;
 
+    // All the new tics run with the ticcmd that's built last, so only read the
+    // input once. Otherwise a key that's pressed and released in between is lost.
+    if (newtics > 0)
+        I_StartTic();
+
     while (newtics--)
     {
-        I_StartTic();
         if ((int16_t)(maketic - _g_gametic) > 3)
             break;
 
@@ -380,6 +384,10 @@ const demostates[] =
 
 static int16_t  demosequence;
 
+#if defined MINDSET
+#define MIN_ZONE_SIZE_DEMO (220 * 1024L)
+#endif
+
 /*
  * This cycles through the demo sequences.
  */
@@ -396,6 +404,12 @@ static void D_DoAdvanceDemo(void)
 
     if (!demostates[++demosequence].func)
         demosequence = 0;
+
+#if defined MINDSET
+    // demo3 is played on E1M7, which doesn't fit in the memory of an M1001
+    if (demosequence == 1 && Z_GetZoneSize() < MIN_ZONE_SIZE_DEMO)
+        demosequence = 0;
+#endif
 
     demostates[demosequence].func(demostates[demosequence].name);
 }

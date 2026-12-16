@@ -75,6 +75,77 @@ static byte keyboardqueue[KBDQUESIZE];
 static int16_t kbdtail, kbdhead;
 static boolean isKeyboardIsrSet = false;
 
+#if defined MINDSET
+// The Mindset's BIOS calls INT 9 when its system controller has a scan code.
+#define SYSCTRL_DATA			0x8280
+#define SYSCTRL_STATUS			0x8282	// read
+#define SYSCTRL_COMMAND			0x8282	// write
+
+#define SYSCTRL_INPUT_FULL		0x02
+#define SYSCTRL_READ_BUSY		0x08
+#define SYSCTRL_READ_SCANCODE	0x8c
+
+static boolean I_WaitForSystemController(uint8_t busy)
+{
+	uint16_t timeout = 0;
+
+	while (inp(SYSCTRL_STATUS) & busy)
+		if (--timeout == 0)
+			return false;
+
+	return true;
+}
+
+
+//
+// The joysticks and mice share the keyboard's scan codes. A change is sent as
+// five bytes: 60h + the buttons of both ports, then X and Y of port A and X and
+// Y of port B. A joystick has no X and Y, it sends its four switches four times.
+// That tells them apart. A closed switch is a 0.
+//
+// bits 0-5: up, down, left, right, button 1, button 2
+static volatile uint8_t controllerSwitches[2];	// current state
+static volatile uint8_t controllerPressed;		// pressed since the last tic
+
+static uint8_t I_GetControllerSwitches(uint8_t x, uint8_t y, uint8_t buttons)
+{
+	uint8_t switches = ~buttons & 0x30;
+
+	if (x == y && (x >> 4) == (x & 15))
+	{
+		uint8_t directions = ~x & 15;
+
+		// Opposite directions at the same time isn't a joystick either
+		if ((directions & 3) != 3 && (directions & 12) != 12)
+			switches |= directions;
+	}
+
+	return switches;
+}
+
+
+static boolean I_IsControllerData(byte data)
+{
+	static uint8_t packet[5];
+	static uint8_t length = 0;
+
+	if (length == 0 && (data & 0xf0) != 0x60)
+		return false;
+
+	packet[length++] = data;
+	if (length == 5)
+	{
+		length = 0;
+		controllerSwitches[0] = I_GetControllerSwitches(packet[1], packet[2], packet[0] << 2);
+		controllerSwitches[1] = I_GetControllerSwitches(packet[3], packet[4], packet[0] << 4);
+		controllerPressed |= controllerSwitches[0] | controllerSwitches[1];
+	}
+
+	return true;
+}
+#endif
+
+
 #if defined __DJGPP__ 
 static _go32_dpmi_seginfo oldkeyboardisr, newkeyboardisr;
 #else
@@ -83,6 +154,24 @@ static void __interrupt __far (*oldkeyboardisr)(void);
 
 static void __interrupt __far I_KeyboardISR(void)	
 {
+#if defined MINDSET
+	if (!I_WaitForSystemController(SYSCTRL_INPUT_FULL))
+		return;
+	outp(SYSCTRL_COMMAND, SYSCTRL_READ_SCANCODE);
+	if (!I_WaitForSystemController(SYSCTRL_READ_BUSY))
+		return;
+
+	byte scancode = inp(SYSCTRL_DATA);
+	if (I_IsControllerData(scancode))
+		return;
+
+	// FFh is an overrun
+	if (scancode == 0xff)
+		return;
+
+	keyboardqueue[kbdhead & (KBDQUESIZE - 1)] = scancode;
+	kbdhead++;
+#else
 	// Get the scan code
 	keyboardqueue[kbdhead & (KBDQUESIZE - 1)] = inp(0x60);
 	kbdhead++;
@@ -94,6 +183,7 @@ static void __interrupt __far I_KeyboardISR(void)
 
 	// acknowledge the interrupt
 	outp(0x20, 0x20);
+#endif
 }
 
 
@@ -138,16 +228,66 @@ void I_SwitchPalette(void);
 #endif
 
 
+#if defined MINDSET
+//
+// Joysticks and mouse buttons, in either controller port
+//
+static void I_ReadJoysticks(void)
+{
+	static const uint8_t joykeys[6] = {KEYD_UP, KEYD_DOWN, KEYD_LEFT, KEYD_RIGHT, KEYD_B, KEYD_A};
+	static uint8_t oldswitches;
+
+	// A short press also counts
+	_disable();
+	uint8_t switches = controllerPressed | controllerSwitches[0] | controllerSwitches[1];
+	controllerPressed = 0;
+	_enable();
+
+	uint8_t changes = switches ^ oldswitches;
+	oldswitches = switches;
+
+	for (int8_t i = 0; i < 6; i++)
+	{
+		if (changes & (1 << i))
+		{
+			event_t ev;
+			ev.type  = (switches & (1 << i)) ? ev_keydown : ev_keyup;
+			ev.data1 = joykeys[i];
+			D_PostEvent(&ev);
+		}
+	}
+}
+#endif
+
+
 void I_StartTic(void)
 {
+#if defined MINDSET
+	I_ReadJoysticks();
+#endif
+
 	//
 	// process keyboard events
 	//
 	byte k;
 	event_t ev;
 
+#if defined MINDSET
+	const int16_t first = kbdtail;
+#endif
+
 	while (kbdtail < kbdhead)
 	{
+#if defined MINDSET
+		// A frame takes longer than a short key press, so when a key is pressed
+		// and released since the last tic, keep the release for the next tic.
+		k = keyboardqueue[kbdtail & (KBDQUESIZE - 1)];
+		if (k & 0x80)
+			for (int16_t i = first; i < kbdtail; i++)
+				if (keyboardqueue[i & (KBDQUESIZE - 1)] == (k & 0x7f))
+					return;
+#endif
+
 		k = keyboardqueue[kbdtail & (KBDQUESIZE - 1)];
 		kbdtail++;
 
@@ -330,14 +470,42 @@ static void I_Shutdown(void)
 
 segment_t I_GetTextModeVideoMemorySegment(void);
 
+#if defined MINDSET
+extern uint16_t screenSegment;
+#endif
+
 void I_Quit(void)
 {
 	I_Shutdown();
 
 	int16_t lumpnum = W_GetNumForName("ENDOOM");
-	W_ReadLumpByNum(lumpnum, D_MK_FP(I_GetTextModeVideoMemorySegment(), 0 + __djgpp_conventional_base));
-
 	union REGS regs;
+
+#if defined MINDSET
+	// The text screen isn't at B800:0000, so print the text through the BIOS
+	// The game is over, so there's room for it in the back buffer
+	uint8_t __far* endoom = D_MK_FP(screenSegment, 0);
+	W_ReadLumpByNum(lumpnum, endoom);
+
+	for (uint16_t i = 0; i < 80 * 23; i++)
+	{
+		regs.h.ah = 2;
+		regs.h.bh = 0;
+		regs.h.dl = i % 80;
+		regs.h.dh = i / 80;
+		int86(0x10, &regs, &regs);
+
+		regs.h.ah = 9;
+		regs.h.al = endoom[i * 2];
+		regs.h.bh = 0;
+		regs.h.bl = 7;
+		regs.w.cx = 1;
+		int86(0x10, &regs, &regs);
+	}
+#else
+	W_ReadLumpByNum(lumpnum, D_MK_FP(I_GetTextModeVideoMemorySegment(), 0 + __djgpp_conventional_base));
+#endif
+
 	regs.h.ah = 2;
 	regs.h.bh = 0;
 	regs.h.dl = 0;

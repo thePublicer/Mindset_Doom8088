@@ -478,7 +478,7 @@ static fixed_t  rw_midtexturemid;
 static fixed_t  rw_toptexturemid;
 static fixed_t  rw_bottomtexturemid;
 
-const uint8_t fullcolormap[256 * 34];
+const uint8_t fullcolormap[COLORMAP_SIZE * NUM_COLORMAPS];
 const uint8_t* fixedcolormap;
 
 static int16_t extralight;                           // bumped light from gun blasts
@@ -537,6 +537,10 @@ static const uint16_t PSPRITEYFRACSTEP = (FRACUNIT * SCREENHEIGHT_VGA / (VIEWWIN
 static const angle16_t clipangle = 0x2008; // = xtoviewangleTable[0]
 
 
+#if defined MINDSET
+// FixedMul, FixedMulAngle and FixedMul3216 are in m_fixwc.asm
+#define FixedMul3232 FixedMul
+#else
 #if defined C_ONLY
 #if defined __WATCOMC__
 //
@@ -642,6 +646,7 @@ fixed_t CONSTFUNC FixedMul3216(fixed_t a, uint16_t blw)
 	return result;
 #endif
 }
+#endif
 
 
 //Approx fixed point divide of a/b using reciprocal. -> a * (1/b).
@@ -982,7 +987,7 @@ const uint8_t* R_LoadColorMap(int16_t lightlevel)
         else if(cm < 0)
             cm = 0;
 
-        return fullcolormap + cm*256;
+        return fullcolormap + COLORMAP_OFFSET(cm);
     }
 }
 
@@ -2946,7 +2951,7 @@ static void R_SetupFrame (player_t *player)
     if (player->fixedcolormap)
     {
         fixedcolormap = fullcolormap   // killough 3/20/98: use fullcolormap
-                + player->fixedcolormap*256;
+                + COLORMAP_OFFSET(player->fixedcolormap);
     }
     else
         fixedcolormap = NULL;
