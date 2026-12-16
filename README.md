@@ -169,6 +169,7 @@ It needs a hard disk and DOS.
 
 **What's different?:**
  - 16 colors out of 512. Each Doom color is a checkerboard of two of them
+ - The graphics coprocessor copies each frame to the screen, while the 80186 works on the next one
  - Sound effects on the sound coprocessor: three at a time, with volume
  - Joystick support, in either port: button 1 is fire and button 2 is use. The buttons of a mouse do the same
 
@@ -185,6 +186,6 @@ Speed of `-timedemo demo3` on an emulated Mindset II:
 
 |Effective resolution|Frames per second|
 |--------------------|-----------------|
-|30x128              |2.9              |
-|60x128              |2.3              |
-|120x128             |1.7              |
+|30x128              |3.1              |
+|60x128              |2.6              |
+|120x128             |1.9              |

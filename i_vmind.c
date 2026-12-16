@@ -61,7 +61,57 @@
 uint16_t screenSegment;
 uint16_t vramSegment;
 
-void I_CopyToScreen(uint16_t dest, uint16_t rows);
+
+// The graphics coprocessor (GCP) copies the back buffer to the frame buffer,
+// while the 80186 works on the next frame. The BIOS can do this too, but it
+// takes longer than when the 80186 does it. So only the first copy is done by
+// the BIOS. That leaves a packet with the parameters, which is used for all the
+// other copies. The GCP's words are big-endian.
+
+#define GCP_SEGMENT			0xbfd7
+#define GCP_PACKET_OFFSET	4		// of GCP_SEGMENT, in words
+#define GCP_PACKET_SEGMENT	5
+
+#define PACKET_HEIGHT		6		// in words
+
+#define SWAPBYTES(x)		(((x) << 8) | ((x) >> 8))
+
+typedef struct
+{
+	uint16_t sourceoffset;
+	uint16_t sourcesegment;
+	uint16_t sourcewidth;	// in bytes
+	int16_t  sourcex;
+	int16_t  sourcey;
+	int16_t  destx;
+	int16_t  desty;
+	uint16_t width;			// in pixels
+	uint16_t height;
+	uint16_t next;
+} bltcopy_t;
+
+static uint16_t __far* packet;
+
+
+extern void I_BltCopy(uint16_t function, uint16_t count, uint16_t flags, int16_t x, int16_t y, const bltcopy_t __far* params);
+#pragma aux I_BltCopy =	\
+	"int 0xef"			\
+	parm [ax] [cx] [dx] [si] [di] [es bx] modify [ax];
+
+// The GCP's busy pin is connected to the 80186's test pin
+extern void I_WaitForGCP(void);
+#pragma aux I_WaitForGCP = "wait";
+
+// Clear the status and start, just like the BIOS does
+extern void I_StartGCP(uint16_t segment);
+#pragma aux I_StartGCP =			\
+	"mov es, ax"					\
+	"mov dx, 0x8300"				\
+	"cli"							\
+	"mov word ptr es:[4], 0"		\
+	"sti"							\
+	"out dx, ax"					\
+	parm [ax] modify [es dx];
 
 void V_DrawPost2(uint8_t __far* dest, const byte __far* source, uint16_t masks, uint16_t count, uint16_t oddrow);
 #pragma aux V_DrawPost2					\
@@ -106,6 +156,33 @@ static void I_UploadNewPalette(int8_t pal)
 }
 
 
+static void I_InitScreenCopy(void)
+{
+	union REGS regs;
+
+	regs.h.ah = 0x02;	// set transfer mode
+	regs.w.bx = 0;		// replace, opaque
+	int86(VIDEOINT, &regs, &regs);
+
+	bltcopy_t params;
+	params.sourceoffset  = 0;
+	params.sourcesegment = screenSegment;
+	params.sourcewidth   = SCREENPITCH;
+	params.sourcex       = 0;
+	params.sourcey       = 0;
+	params.destx         = (VRAMOFFSET % VRAMPITCH) * 2;
+	params.desty         =  VRAMOFFSET / VRAMPITCH;
+	params.width         = SCREENPITCH * 2;
+	params.height        = SCREENHEIGHT;
+	params.next          = 0xffff;
+	I_BltCopy(0x0800, 1, 0, 0, 0, &params);
+	I_WaitForGCP();
+
+	const uint16_t __far* gcp = D_MK_FP(GCP_SEGMENT, 0);
+	packet = D_MK_FP(SWAPBYTES(gcp[GCP_PACKET_SEGMENT]), SWAPBYTES(gcp[GCP_PACKET_OFFSET]));
+}
+
+
 void I_InitGraphicsHardwareSpecificCode(void)
 {
 	union REGS regs;
@@ -126,11 +203,24 @@ void I_InitGraphicsHardwareSpecificCode(void)
 	screenSegment = D_FP_SEG(_s_screen) + (D_FP_OFF(_s_screen) >> 4);
 	_s_screen = D_MK_FP(screenSegment, 0);
 	_fmemset(_s_screen, 0, SCREENPITCH * SCREENHEIGHT);
+
+	I_InitScreenCopy();
+}
+
+
+//
+// I_WaitForScreenCopy
+// Must be called before drawing to the back buffer again.
+//
+void I_WaitForScreenCopy(void)
+{
+	I_WaitForGCP();
 }
 
 
 void I_ShutdownGraphics(void)
 {
+	I_WaitForScreenCopy();
 	I_SetScreenMode(3);
 }
 
@@ -163,7 +253,10 @@ void I_FinishUpdate(void)
 		newpal = NO_PALETTE_CHANGE;
 	}
 
-	I_CopyToScreen(VRAMOFFSET, drawStatusBar ? SCREENHEIGHT : SCREENHEIGHT - ST_HEIGHT);
+	uint16_t rows = drawStatusBar ? SCREENHEIGHT : SCREENHEIGHT - ST_HEIGHT;
+	I_WaitForGCP();
+	packet[PACKET_HEIGHT] = SWAPBYTES(rows);
+	I_StartGCP(GCP_SEGMENT);
 	drawStatusBar = true;
 }
 

@@ -35,6 +35,10 @@ void I_ReloadPalette(void);
 void I_SetPalette(int8_t pal);
 void I_FinishUpdate(void);
 
+#if defined MINDSET
+void I_WaitForScreenCopy(void);
+#endif
+
 
 void R_DrawColumnSprite(const draw_column_vars_t *dcvars);
 void R_DrawColumnWall(const draw_column_vars_t *dcvars);

@@ -14,7 +14,7 @@
 ; You should have received a copy of the GNU General Public License
 ; along with this program. If not, see <https://www.gnu.org/licenses/>.
 ;
-; Column drawing and buffer copying for the Mindset, for Open Watcom's
+; Column and wall drawing for the Mindset, for Open Watcom's
 ; assembler. VIEWWINDOWWIDTH must be defined: 30, 60 or 120.
 ;
 ; The columns are drawn with unrolled code, one block per screen row, so the
@@ -22,6 +22,8 @@
 ; swap the two colors of a dither pair, which makes a checkerboard.
 ; Drawing starts by calling the block of the first row. It ends with a RET
 ; that's put in the block after the last row, and taken out afterwards.
+;
+; R_StoreWallRange is here too, because it draws most of the columns.
 ;
 
 .186
@@ -58,11 +60,204 @@ DC_TEXTUREMID	equ 8
 DC_SOURCE		equ 12
 DC_COLORMAP		equ 16
 
+; texture_t
+TEX_WIDTHMASK	equ 0
+TEX_OVERLAPPED	equ 6
+TEX_PATCHCOUNT	equ 7
+TEX_PATCHES		equ 8
+
+; texpatch_t
+PATCH_ORIGINX	equ 0
+PATCH_NUM		equ 4
+PATCH_WIDTH		equ 6
+PATCH_SIZE		equ 8
+
+; patch_t
+PATCH_COLUMNOFS	equ 8
+
+; seg_t
+SEG_X1			equ 0
+SEG_Y1			equ 2
+SEG_OFFSET		equ 8
+SEG_ANGLE		equ 10
+SEG_SIDENUM		equ 12
+
+; side_t
+SIDE_XOFFSET	equ 4
+SIDE_YOFFSET	equ 6
+SIDE_TOP		equ 8
+SIDE_BOTTOM		equ 10
+SIDE_MIDDLE		equ 12
+SIDE_SIZE		equ 14
+
+; line_t
+LINE_FLAGS		equ 26
+LINE_R_FLAGS	equ 32
+
+ML_DONTPEGTOP	equ 8
+ML_DONTPEGBOTTOM equ 16
+ML_MAPPED_HIGH	equ 1		; high byte of ML_MAPPED
+RF_CLOSED		equ 16
+
+; sector_t
+SECTOR_FLOOR	equ 0
+SECTOR_CEILING	equ 4
+SECTOR_FLOORPIC	equ 44
+SECTOR_CEILINGPIC equ 46
+SECTOR_LIGHT	equ 48
+
+SKYFLATNUM		equ -2
+
+; drawseg_t
+DS_CURLINE		equ 0
+DS_X1			equ 4
+DS_X2			equ 6
+DS_SCALE1		equ 8
+DS_SCALE2		equ 12
+DS_SCALESTEP	equ 16
+DS_SILHOUETTE	equ 20
+DS_BSILHEIGHT	equ 22
+DS_TSILHEIGHT	equ 26
+DS_SPRTOPCLIP	equ 30
+DS_SPRBOTTOMCLIP equ 32
+DS_MASKEDTEXTURECOL equ 34
+DS_SIZE			equ 36
+
+MAXDRAWSEGS		equ 128
+MAXOPENINGS		equ VIEWWINDOWWIDTH * 16
+
+SIL_BOTTOM		equ 1
+SIL_TOP			equ 2
+SIL_BOTH		equ 3
+
+KIND_SIMPLE		equ 0		; one patch
+KIND_PATCHES	equ 1		; more patches next to each other
+KIND_OVERLAPPED	equ 2		; overlapping patches
+
 DGROUP group _DATA
 _DATA segment word public 'DATA'
 	extrn _screenSegment:word
-	extrn _vramSegment:word
+
+	; r_draw.c
+	extrn _floorclip:word
+	extrn _ceilingclip:word
+	extrn _solidcol:byte
+	extrn _floorplane_color:word
+	extrn _ceilingplane_color:word
+	extrn _rw_distance:word
+	extrn _rw_stopx:word
+	extrn _rw_scale:word
+	extrn _rw_scalestep:word
+	extrn _didsolidcol:byte
+	extrn _maskedtexture:byte
+	extrn _toptexture:word
+	extrn _bottomtexture:word
+	extrn _midtexture:word
+	extrn _textoptexture:word
+	extrn _texbottomtexture:word
+	extrn _texmidtexture:word
+	extrn _rw_midtexturemid:word
+	extrn _rw_toptexturemid:word
+	extrn _rw_bottomtexturemid:word
+	extrn _rw_centerangle:word
+	extrn _rw_offset:word
+	extrn _rw_lightlevel:word
+	extrn _maskedtexturecol:word
+	extrn _topfrac:word
+	extrn _topstep:word
+	extrn _bottomfrac:word
+	extrn _bottomstep:word
+	extrn _pixhigh:word
+	extrn _pixlow:word
+	extrn _pixhighstep:word
+	extrn _pixlowstep:word
+	extrn _finetangentTable_part_3:word
+	extrn _finetangentTable_part_4:word
+
+	extrn __s_drawsegs:word
+	extrn _ds_p:word
+	extrn _curline:word
+	extrn _linedef:word
+	extrn _frontsector:word
+	extrn _backsector:word
+	extrn _viewz:word
+	extrn _viewangle16:word
+	extrn _rw_angle1:word
+	extrn _rw_normalangle:word
+	extrn _openings:word
+	extrn _lastopening:word
+	extrn _screenheightarray:word
+	extrn _negonearray:word
+	extrn _textureheight:word
+	extrn _texturetranslation:word
+
+	; p_setup.c
+	extrn __g_sides:word
+
+	; tables.c
+	extrn _xtoviewangleTable:word
+
+	; w_wad.c
+	extrn _lumpcache:word
+
+; what renderloop needs to know about the top, middle or bottom texture
+tier struc
+tier_tex		dd ?		; texture_t __far*
+tier_num		dw ?		; texture number
+tier_mid		dd ?		; texturemid
+tier_base		dw ?		; texturemid >> COLEXTRABITS
+tier_mask		dw ?		; width mask
+tier_lump		dw ?		; offset of the only patch in lumpcache
+tier_kind		db ?		; one of KIND_*
+				db ?
+tier ends
+
+midtier			tier <>
+toptier			tier <>
+bottomtier		tier <>
+
+seg_x2			dw ?		; rw_x * 2
+seg_stopx2		dw ?		; rw_stopx * 2
+seg_dest		dw ?		; offset of the column in the back buffer
+seg_textured	db ?
+				db ?
+seg_marks label word
+seg_markfloor	db ?
+seg_markceiling	db ?
+seg_floor		dw ?, ?		; colors for the even and the odd rows
+seg_ceiling		dw ?, ?
+seg_texcol		dw ?
+seg_fracstep	dw ?
+seg_colormap	dw ?
+seg_entry		dw ?		; where to start drawing
+
+wall_start		dw ?
+wall_count		dw ?		; number of columns
+wall_angle		dw ?		; offset angle as an index of the sine table
+wall_dist		dw ?		; distance to the first vertex
+wall_side		dd ?		; side_t __far*
+wall_rowoffset	dw ?
+wall_flags		db ?		; flags of the line
+wall_closed		db ?		; is it a closed door?
+
+; heights, relative to viewz
+wall_top		dw ?, ?
+wall_bottom		dw ?, ?
+wall_high		dw ?, ?
+wall_low		dw ?, ?
+
+seg_dcvars		dw 9 dup (?)	; draw_column_vars_t for the C functions
 _DATA ends
+
+	extrn R_LoadColorMap_:far
+	extrn R_PointToDist_:far
+	extrn R_ScaleFromGlobalAngle_:far
+	extrn R_GetTexture_:far
+	extrn finesineapprox_:far
+	extrn finecosineapprox_:far
+	extrn FixedMul_:far
+	extrn R_DrawSky_:far
+	extrn R_DrawSegTextureColumn_:far
 
 IVMINDA_TEXT segment word public 'CODE'
 	assume cs:IVMINDA_TEXT, ds:DGROUP, ss:DGROUP
@@ -288,41 +483,1289 @@ flat_nothing:
 R_DrawColumnFlat_ endp
 
 
-; void I_CopyToScreen(uint16_t dest, uint16_t rows)
-; Copies the first rows of the back buffer to the frame buffer.
-;
-; input:
-;   ax = offset of the first row in the frame buffer
-;   dx = number of rows
+; Fills in a tier for renderloop.
+settier macro name, texptr, texnum, texmid
+	local done
+	les di, dword ptr texptr
+	mov word ptr name.tier_tex, di
+	mov word ptr name.tier_tex+2, es
+	mov ax, texnum
+	mov name.tier_num, ax
+	mov ax, texmid
+	mov dx, texmid+2
+	mov word ptr name.tier_mid, ax
+	mov word ptr name.tier_mid+2, dx
+	shl ax, 1
+	rcl dx, 1
+	mov al, ah
+	mov ah, dl
+	mov name.tier_base, ax
+	mov ax, es:[di+TEX_WIDTHMASK]
+	mov name.tier_mask, ax
+	mov al, KIND_OVERLAPPED
+	cmp byte ptr es:[di+TEX_OVERLAPPED], 0
+	jne done
+	mov al, KIND_PATCHES
+	cmp byte ptr es:[di+TEX_PATCHCOUNT], 1
+	jne done
+	mov ax, es:[di+TEX_PATCHES+PATCH_NUM]
+	shl ax, 2
+	add ax, _lumpcache
+	mov name.tier_lump, ax
+	mov al, KIND_SIMPLE
+done:
+	mov name.tier_kind, al
+endm
 
-	public I_CopyToScreen_
-I_CopyToScreen_ proc far
-	push cx
+
+; Adds a 32-bit step to a 32-bit variable. The step is in the instructions.
+addstep macro var, name
+	add word ptr var, 1234h
+name&_lo label near
+	adc word ptr var+2, 1234h
+name&_hi label near
+endm
+
+setstep macro var, name
+	mov ax, var
+	mov word ptr cs:[name&_lo-2], ax
+	mov ax, var+2
+	mov word ptr cs:[name&_hi-2], ax
+endm
+
+
+; Draws rows ax to bx (ax <= bx) of a floor or a ceiling.
+; Changes ax and bx.
+flatcolumn macro colors
 	push si
 	push di
-	push es
-
-	mov di, ax
-	xor si, si
-	mov es, _vramSegment
+	push cx
+	shl bx, 1
+	mov si, cs:[bx+flattable+2]
+	mov byte ptr cs:[si], OPCODE_RET
+	xchg bx, ax
+	shl bx, 1
+	mov di, seg_dest
+	mov ax, colors
+	mov cx, colors+2
 	mov ds, _screenSegment
-	cld
-copy_row:
-	mov cx, SCREENPITCH / 2
-	rep movsw
-	add di, VRAMPITCH - SCREENPITCH
-	dec dx
-	jnz copy_row
+	call word ptr cs:[bx+flattable]
+	push ss
+	pop ds
+	mov byte ptr cs:[si], OPCODE_FLAT
+	pop cx
+	pop di
+	pop si
+endm
+
+
+; Draws the walls, the floor and the ceiling of a range of columns.
+; It does the same as R_RenderSegLoop in r_draw.c, with one difference: there
+; R_DrawSky changes the color map of the wall below the sky to full bright.
+;
+; input:
+;   ax = rw_x, less than rw_stopx
+;   seg_textured, seg_markfloor, seg_markceiling
+;
+; Changes all registers but ds and ss.
+
+renderloop proc near
+	mov bx, ax
+if COLSHIFT
+	shl ax, COLSHIFT
+endif
+	mov seg_dest, ax
+	shl bx, 1
+	mov seg_x2, bx
+	mov ax, _rw_stopx
+	shl ax, 1
+	mov seg_stopx2, ax
+
+	mov al, byte ptr _floorplane_color
+	mov ah, al
+	mov seg_floor, ax
+	rol ax, 4
+	mov seg_floor+2, ax
+	mov al, byte ptr _ceilingplane_color
+	mov ah, al
+	mov seg_ceiling, ax
+	rol ax, 4
+	mov seg_ceiling+2, ax
+
+	; round up
+	mov ax, 0ffffh
+	add _topfrac, ax
+	adc _topfrac+2, 0
+
+	setstep _topstep, topstep
+	setstep _bottomstep, bottomstep
+
+	mov ax, _rw_lightlevel
+	call R_LoadColorMap_
+	mov seg_colormap, ax
+
+	cmp seg_textured, 0
+	jne init_textured
+	jmp seg_column
+init_textured:
+	setstep _rw_scalestep, scalestep
+
+	cmp _midtexture, 0
+	je init_top
+	settier midtier, _texmidtexture, _midtexture, _rw_midtexturemid
+	jmp seg_column
+init_top:
+	cmp _toptexture, 0
+	jne init_toptier
+	jmp init_bottom
+init_toptier:
+	settier toptier, _textoptexture, _toptexture, _rw_toptexturemid
+	setstep _pixhighstep, pixhighstep
+init_bottom:
+	cmp _bottomtexture, 0
+	jne init_bottomtier
+	jmp seg_column
+init_bottomtier:
+	settier bottomtier, _texbottomtexture, _bottomtexture, _rw_bottomtexturemid
+	setstep _pixlowstep, pixlowstep
+	mov ax, 0ffffh				; round up
+	add _pixlow, ax
+	adc _pixlow+2, 0
+
+	; si = ceilingclip, di = floorclip, cx = yl, dx = yh
+seg_column:
+	mov bx, seg_x2
+	mov si, [bx+_ceilingclip]
+	mov di, [bx+_floorclip]
+	mov cx, _topfrac+2
+	mov dx, _bottomfrac+2
+
+	; no space above wall?
+	lea ax, [si+1]
+	cmp cx, ax
+	jge yl_ok
+	mov cx, ax
+yl_ok:
+
+	cmp seg_markceiling, 0
+	je ceiling_done
+	mov bx, cx
+	cmp bx, di
+	jle ceiling_clipped
+	mov bx, di
+ceiling_clipped:
+	dec bx
+	mov si, bx
+	cmp ax, bx
+	jg ceiling_done
+	cmp _ceilingplane_color, -2
+	je ceiling_sky
+	flatcolumn seg_ceiling
+	jmp short ceiling_done
+
+ceiling_sky:
+	mov seg_dcvars+DC_YL, ax
+	mov seg_dcvars+DC_YH, bx
+	mov ax, seg_x2
+	shr ax, 1
+	mov seg_dcvars+DC_X, ax
+	mov ax, offset DGROUP:seg_dcvars
+	call R_DrawSky_
+
+ceiling_done:
+	lea ax, [di-1]
+	cmp dx, ax
+	jle yh_ok
+	mov dx, ax
+yh_ok:
+
+	cmp seg_markfloor, 0
+	je floor_done
+	mov bx, dx
+	cmp bx, si
+	jge floor_clipped
+	mov bx, si
+floor_clipped:
+	inc bx
+	mov di, bx
+	cmp bx, ax
+	jg floor_done
+	xchg ax, bx
+	flatcolumn seg_floor
+floor_done:
+
+	cmp seg_textured, 0
+	jne texture_column
+	jmp tiers
+
+	; seg_texcol = rw_offset + or - ((rw_distance * finetangent(angle)) >> FRACBITS)
+	; rw_distance is seldom negative
+texture_column:
+	mov bp, dx
+	mov bx, seg_x2
+	mov bx, [bx+_xtoviewangleTable]
+	add bx, _rw_centerangle
+	shr bx, 3
+	cmp bx, 2048
+	jge tangent_right
+	cmp bx, 1024
+	jl tangent_0
+
+	neg bx						; 1024 <= angle < 2048
+	shl bx, 1
+	mov ax, [bx+_finetangentTable_part_3+2*2047]
+	mul _rw_distance
+	cmp _rw_distance, 0
+	jge tangent_1_ok
+	sub dx, [bx+_finetangentTable_part_3+2*2047]
+tangent_1_ok:
+	add dx, _rw_offset
+	mov seg_texcol, dx
+	jmp short scale_column
+
+tangent_right:
+	cmp bx, 3072
+	jge tangent_3
+
+	shl bx, 1					; 2048 <= angle < 3072
+	mov ax, [bx+_finetangentTable_part_3-2*2048]
+	mul _rw_distance
+	cmp _rw_distance, 0
+	jge tangent_2_ok
+	sub dx, [bx+_finetangentTable_part_3-2*2048]
+tangent_2_ok:
+	mov ax, _rw_offset
+	sub ax, dx
+	mov seg_texcol, ax
+	jmp short scale_column
+
+tangent_0:						; 0 <= angle < 1024
+	neg bx
+	add bx, 1023
+	call tangent_steep
+	add dx, _rw_offset
+	mov seg_texcol, dx
+	jmp short scale_column
+
+tangent_3:						; 3072 <= angle < 4096
+	sub bx, 3072
+	call tangent_steep
+	mov ax, _rw_offset
+	sub ax, dx
+	mov seg_texcol, ax
+
+	; seg_fracstep = FixedReciprocal(rw_scale) >> COLEXTRABITS
+scale_column:
+	push cx
+	mov bx, _rw_scale
+	mov dx, _rw_scale+2
+	mov ax, 0ffffh
+	test dx, dx
+	jnz scale_big
+
+	div bx
+	mov cx, ax
+	mov ax, 0ffffh
+	div bx
+	shl ax, 1					; cx:ax >>= 7
+	rcl cx, 1
+	mov al, ah
+	mov ah, cl
+	jmp short scale_done
+
+	; see FixedReciprocalBig in m_fixwc.asm
+scale_big:
+	push si
+	push di
+	mov cx, dx
+	mov di, dx
+	mov si, bx
+	mov dx, ax
+scale_shift:
+	shr dx, 1
+	shr cx, 1
+	rcr bx, 1
+	jnz scale_shift				; rcr doesn't change ZF
+	div bx
+	mov cx, ax
+	mul di
+	not ax
+	mov bx, ax
+	mov ax, cx
+	mul si
+	mov ax, cx
+	sub bx, dx
+	sbb dx, dx
+	add ax, dx
+	shr ax, 7
+	pop di
+	pop si
+
+scale_done:
+	mov seg_fracstep, ax
+	pop cx
+	mov dx, bp
+	addstep _rw_scale, scalestep
+
+	; draw the wall tiers
+	cmp _midtexture, 0
+	je tiers
+	mov bx, offset DGROUP:midtier
+	call drawtier
+	mov si, VIEWHEIGHT
+	mov di, -1
+	jmp column_end
+
+	; two sided line
+tiers:
+	cmp _toptexture, 0
+	je no_top
+
+	mov ax, _pixhigh+2
+	addstep _pixhigh, pixhighstep
+	cmp ax, di
+	jl top_clipped
+	lea ax, [di-1]
+top_clipped:
+	mov si, cx
+	dec si
+	cmp ax, cx
+	jl top_done
+	mov si, ax
+	push si
+	push di
+	push dx
+	mov dx, ax
+	mov bx, offset DGROUP:toptier
+	call drawtier
+	pop dx
+	pop di
+	pop si
+	jmp short top_done
+
+no_top:
+	cmp seg_markceiling, 0
+	je top_done
+	mov si, cx
+	dec si
+top_done:
+
+	cmp _bottomtexture, 0
+	je no_bottom
+
+	mov ax, _pixlow+2
+	addstep _pixlow, pixlowstep
+	cmp ax, si
+	jg bottom_clipped
+	lea ax, [si+1]
+bottom_clipped:
+	mov di, dx
+	inc di
+	cmp ax, dx
+	jg bottom_done
+	mov di, ax
+	push si
+	push di
+	mov cx, ax
+	mov bx, offset DGROUP:bottomtier
+	call drawtier
+	pop di
+	pop si
+	jmp short bottom_done
+
+no_bottom:
+	cmp seg_markfloor, 0
+	je bottom_done
+	mov di, dx
+	inc di
+bottom_done:
+
+	; is there nothing left to see through this column?
+	cmp seg_marks, 0
+	je not_solid
+	lea ax, [si+1]
+	cmp di, ax
+	jg not_solid
+	mov bx, seg_x2
+	shr bx, 1
+	mov [bx+_solidcol], 1
+	mov _didsolidcol, 1
+not_solid:
+
+	; save the texture column for backdrawing of masked mid texture
+	cmp _maskedtexture, 0
+	je column_end
+	mov bx, _maskedtexturecol
+	add bx, seg_x2
+	mov ax, seg_texcol
+	mov [bx], ax
+
+column_end:
+	mov bx, seg_x2
+	mov [bx+_floorclip], di
+	mov [bx+_ceilingclip], si
+	addstep _topfrac, topstep
+	addstep _bottomfrac, bottomstep
+	add seg_dest, 1 shl COLSHIFT
+	add bx, 2
+	mov seg_x2, bx
+	cmp bx, seg_stopx2
+	jge seg_end
+	jmp seg_column
+
+seg_end:
+	ret
+renderloop endp
+
+
+; dx = (rw_distance * finetangentTable_part_4[bx]) >> FRACBITS
+; Changes ax and bx.
+tangent_steep proc near
+	shl bx, 2
+	mov ax, [bx+_finetangentTable_part_4+2]
+	mul _rw_distance
+	push ax
+	mov ax, [bx+_finetangentTable_part_4]
+	mul _rw_distance
+	cmp _rw_distance, 0
+	jge tangent_steep_ok
+	sub dx, [bx+_finetangentTable_part_4]
+tangent_steep_ok:
+	pop ax
+	add dx, ax
+	ret
+tangent_steep endp
+
+
+; Draws a column of a wall texture.
+;
+; input:
+;   bx = tier
+;   cx = yl
+;   dx = yh
+;
+; Changes all registers but ds and ss.
+
+drawtier proc near
+	cmp cx, dx
+	jle tier_visible
+	ret
+tier_visible:
+	mov ax, seg_texcol
+	and ax, [bx].tier_mask
+	cmp [bx].tier_kind, KIND_PATCHES
+	je tier_patches
+	ja tier_c
+	mov si, [bx].tier_lump
+
+	; ax = column of the patch, si = offset of the patch's pointer in lumpcache
+tier_patch:
+	mov es, _lumpcache+2
+	mov di, es:[si+2]
+	test di, di
+	jz tier_c					; it isn't in memory
+	mov es, di					; the offset of a lump is always 0
+	mov si, ax
+	shl si, 2
+	mov si, es:[si+PATCH_COLUMNOFS]
+	add si, 3
+
+	; put a RET after the last row
+	mov di, dx
+	shl di, 1
+	mov di, cs:[di+textable+2]
+	mov byte ptr cs:[di], OPCODE_RET
+	push di
+
+	mov di, cx
+	shl di, 1
+	mov di, cs:[di+textable]
+	mov seg_entry, di
+
+	; frac = (texturemid >> COLEXTRABITS) + (yl - CENTERY) * fracstep
+	xchg ax, cx
+	sub ax, CENTERY
+	mov cx, seg_fracstep
+	mul cx
+	add ax, [bx].tier_base
+	xchg dx, ax
+
+	mov bp, seg_dest
+	mov di, seg_colormap
+	xor bx, bx
+	push es
+	mov es, _screenSegment
+	pop ds
+	call word ptr ss:seg_entry
 
 	push ss
 	pop ds
+	pop di
+	mov byte ptr cs:[di], OPCODE_MOV_R8
+	ret
+
+	; find the patch with this column
+tier_patches:
+	les di, [bx].tier_tex
+	mov ch, es:[di+TEX_PATCHCOUNT]	; yl < 256
+tier_find:
+	mov si, ax
+	sub si, es:[di+TEX_PATCHES+PATCH_ORIGINX]
+	jl tier_next
+	cmp si, es:[di+TEX_PATCHES+PATCH_WIDTH]
+	jl tier_found
+tier_next:
+	add di, PATCH_SIZE
+	dec ch
+	jnz tier_find
+	ret
+tier_found:
+	xor ch, ch
+	mov ax, si
+	mov si, es:[di+TEX_PATCHES+PATCH_NUM]
+	shl si, 2
+	add si, _lumpcache
+	jmp tier_patch
+
+	; let C load or compose it
+tier_c:
+	mov ax, seg_x2
+	shr ax, 1
+	mov seg_dcvars+DC_X, ax
+	mov seg_dcvars+DC_YL, cx
+	mov seg_dcvars+DC_YH, dx
+	mov ax, seg_fracstep
+	mov seg_dcvars+DC_FRACSTEP, ax
+	mov ax, word ptr [bx].tier_mid
+	mov seg_dcvars+DC_TEXTUREMID, ax
+	mov ax, word ptr [bx].tier_mid+2
+	mov seg_dcvars+DC_TEXTUREMID+2, ax
+	mov ax, seg_colormap
+	mov seg_dcvars+DC_COLORMAP, ax
+	mov ax, offset DGROUP:seg_dcvars
+	push ax
+	mov cx, seg_texcol
+	les ax, [bx].tier_tex
+	mov dx, es
+	mov bx, [bx].tier_num
+	call R_DrawSegTextureColumn_	; it takes the parameter off the stack
+	ret
+drawtier endp
+
+
+; Compares two signed 32-bit variables. Jumps to target if a <= b.
+jumple macro a, b, target
+	local greater
+	mov ax, a+2
+	cmp ax, b+2
+	jl target
+	jg greater
+	mov ax, a
+	cmp ax, b
+	jbe target
+greater:
+endm
+
+
+; frac = CENTERY * FRACUNIT - FixedMul(height, rw_scale)
+; step = -FixedMul(height, rw_scalestep)
+projectheight macro height, frac, step
+	local done
+	mov ax, height
+	mov dx, height+2
+	mov bx, _rw_scale
+	mov cx, _rw_scale+2
+	call wallmul
+	xor bx, bx
+	sub bx, ax
+	mov frac, bx
+	mov bx, CENTERY
+	sbb bx, dx
+	mov frac+2, bx
+	cmp wall_count, 1			; the step isn't used then
+	je done
+	mov ax, height
+	mov dx, height+2
+	mov bx, _rw_scalestep
+	mov cx, _rw_scalestep+2
+	call wallmul
+	neg dx
+	neg ax
+	sbb dx, 0
+	mov step, ax
+	mov step+2, dx
+done:
+endm
+
+
+; texmid += Mod(rowoffset, textureheight[texture]) << FRACBITS
+addrowoffset macro texture, texmid
+	local done
+	mov ax, wall_rowoffset
+	test ax, ax
+	jz done
+	mov bx, texture
+	call modheight
+	add texmid+2, ax
+done:
+endm
+
+
+; Looks up the texture of a side. The C function keeps bx, cx, si, di and bp.
+loadtexture macro sidetexture, texture, texptr
+	les bx, dword ptr wall_side
+	mov bx, es:[bx+sidetexture]
+	mov si, bx					; si = untranslated texture
+	shl bx, 1
+	les di, dword ptr _texturetranslation
+	mov ax, es:[bx+di]
+	mov texture, ax
+	call R_GetTexture_
+	mov texptr, ax
+	mov texptr+2, dx
+endm
+
+
+; static void R_StoreWallRange(const int16_t start, const int16_t stop)
+; A wall segment will be drawn between start and stop pixels (inclusive).
+; It does the same as the C version in r_draw.c.
+;
+; input:
+;   ax = start
+;   dx = stop, not less than start
+
+	public R_StoreWallRange_
+R_StoreWallRange_ proc far
+	push bx
+	push cx
+	push si
+	push di
+	push bp
+	push es
+
+	; don't overflow and crash
+	mov di, _ds_p
+	cmp di, offset DGROUP:__s_drawsegs + MAXDRAWSEGS * DS_SIZE
+	jne wall_drawsegs_ok
+	jmp wall_return
+wall_drawsegs_ok:
+
+	mov wall_start, ax
+	mov [di+DS_X1], ax
+	mov [di+DS_X2], dx
+	mov cx, dx
+	inc dx
+	mov _rw_stopx, dx
+	sub cx, ax
+	inc cx
+	mov wall_count, cx
+
+	les si, dword ptr _curline
+	mov [di+DS_CURLINE], si
+	mov [di+DS_CURLINE+2], es
+
+	mov ax, es:[si+SEG_SIDENUM]
+	imul ax, SIDE_SIZE
+	add ax, __g_sides
+	mov word ptr wall_side, ax
+	mov ax, __g_sides+2
+	mov word ptr wall_side+2, ax
+
+	; calculate rw_distance for scale calculation
+	mov ax, es:[si+SEG_ANGLE]
+	mov _rw_normalangle, ax
+	sub ax, _rw_angle1
+	mov bx, ax
+	cwd
+	xor ax, dx
+	sub ax, dx
+	cmp ax, 4000h				; ANG90_16
+	jle wall_angle_ok
+	mov bx, 4000h
+wall_angle_ok:
+	shr bx, 3
+	mov wall_angle, bx
+
+	mov ax, es:[si+SEG_X1]
+	mov dx, es:[si+SEG_Y1]
+
+	; mark the segment as visible for auto map
+	les si, dword ptr _linedef	; set by R_AddLine
+	or byte ptr es:[si+LINE_R_FLAGS+1], ML_MAPPED_HIGH
+	mov cl, es:[si+LINE_FLAGS]
+	mov wall_flags, cl
+	mov cl, es:[si+LINE_R_FLAGS]
+	and cl, RF_CLOSED
+	mov wall_closed, cl
+
+	call R_PointToDist_
+	mov wall_dist, ax
+	mov ax, wall_angle
+	call finecosineapprox_
+	call distmul
+	mov _rw_distance, dx
+
+	; Openings overflow. Nevermind.
+	mov ax, _lastopening
+	sub ax, offset DGROUP:_openings
+	sar ax, 1
+	add ax, wall_count
+	add ax, wall_count
+	cmp ax, MAXOPENINGS
+	jle wall_openings_ok
+	jmp wall_return
+wall_openings_ok:
+
+	; calculate scale at both ends and step
+	mov ax, wall_start
+	call R_ScaleFromGlobalAngle_
+	mov di, _ds_p
+	mov _rw_scale, ax
+	mov _rw_scale+2, dx
+	mov [di+DS_SCALE1], ax
+	mov [di+DS_SCALE1+2], dx
+
+	mov cx, wall_count
+	dec cx
+	jz wall_one_column
+	mov ax, _rw_stopx
+	dec ax
+	call R_ScaleFromGlobalAngle_
+	mov [di+DS_SCALE2], ax
+	mov [di+DS_SCALE2+2], dx
+
+	sub ax, _rw_scale			; dx:ax = (scale2 - rw_scale) / cx
+	sbb dx, _rw_scale+2
+	mov si, dx
+	jns wall_step_positive
+	neg dx
+	neg ax
+	sbb dx, 0
+wall_step_positive:
+	mov cx, wall_count
+	dec cx
+	xchg bx, ax
+	mov ax, dx
+	xor dx, dx
+	div cx
+	xchg bx, ax
+	div cx
+	mov dx, bx
+	test si, si
+	jns wall_step_ok
+	neg dx
+	neg ax
+	sbb dx, 0
+wall_step_ok:
+	mov _rw_scalestep, ax
+	mov _rw_scalestep+2, dx
+	mov [di+DS_SCALESTEP], ax
+	mov [di+DS_SCALESTEP+2], dx
+	jmp short wall_scale_done
+
+wall_one_column:
+	mov [di+DS_SCALE2], ax
+	mov [di+DS_SCALE2+2], dx
+wall_scale_done:
+
+	; calculate texture boundaries
+	;  and decide if floor / ceiling marks are needed
+	les si, dword ptr _frontsector
+	mov bx, _viewz
+	mov cx, _viewz+2
+	mov ax, es:[si+SECTOR_CEILING]
+	mov dx, es:[si+SECTOR_CEILING+2]
+	sub ax, bx
+	sbb dx, cx
+	mov wall_top, ax
+	mov wall_top+2, dx
+	mov ax, es:[si+SECTOR_FLOOR]
+	mov dx, es:[si+SECTOR_FLOOR+2]
+	sub ax, bx
+	sbb dx, cx
+	mov wall_bottom, ax
+	mov wall_bottom+2, dx
+	mov ax, es:[si+SECTOR_LIGHT]
+	mov _rw_lightlevel, ax
+
+	xor ax, ax
+	mov _midtexture, ax
+	mov _toptexture, ax
+	mov _bottomtexture, ax
+	mov [di+DS_MASKEDTEXTURECOL], ax
+	mov _maskedtexture, al
+
+	les bx, dword ptr wall_side
+	mov ax, es:[bx+SIDE_YOFFSET]
+	mov wall_rowoffset, ax
+
+	cmp _backsector+2, 0
+	je wall_one_sided
+	jmp wall_two_sided
+
+
+	; single sided line
+wall_one_sided:
+	call wall_solid
+
+	loadtexture SIDE_MIDDLE, _midtexture, _texmidtexture
+
+	mov ax, wall_top			; top of texture at top
+	mov dx, wall_top+2
+	test wall_flags, ML_DONTPEGBOTTOM
+	jz wall_mid_ok
+	mov bx, si					; bottom of texture at bottom
+	shl bx, 1
+	les di, dword ptr _textureheight
+	mov ax, wall_bottom
+	mov dx, wall_bottom+2
+	add dx, es:[bx+di]
+wall_mid_ok:
+	mov _rw_midtexturemid, ax
+	mov _rw_midtexturemid+2, dx
+	addrowoffset _midtexture, _rw_midtexturemid
+	call initmarks				; it's terminal, so it must mark ends
+	jmp wall_textured
+
+
+wall_two_sided:
+	les si, dword ptr _backsector
+	mov bx, _viewz
+	mov cx, _viewz+2
+	mov ax, es:[si+SECTOR_CEILING]
+	mov dx, es:[si+SECTOR_CEILING+2]
+	sub ax, bx
+	sbb dx, cx
+	mov wall_high, ax
+	mov wall_high+2, dx
+	mov ax, es:[si+SECTOR_FLOOR]
+	mov dx, es:[si+SECTOR_FLOOR+2]
+	sub ax, bx
+	sbb dx, cx
+	mov wall_low, ax
+	mov wall_low+2, dx
+
+	cmp wall_closed, 0
+	je wall_not_closed
+	call wall_solid
+	jmp wall_silhouette_done
+
+wall_not_closed:
+	xor bx, bx					; silhouette
+	mov [di+DS_SPRTOPCLIP], bx
+	mov [di+DS_SPRBOTTOMCLIP], bx
+
+	jumple wall_bottom, wall_low, wall_floor_not_higher
+	mov bl, SIL_BOTTOM
+	les si, dword ptr _frontsector
+	mov ax, es:[si+SECTOR_FLOOR]
+	mov dx, es:[si+SECTOR_FLOOR+2]
+	jmp short wall_bsilheight
+wall_floor_not_higher:
+	mov ax, wall_low			; is the back floor above the view?
+	mov dx, wall_low+2
+	test dx, dx
+	js wall_floor_done
+	or ax, dx
+	jz wall_floor_done
+	mov bl, SIL_BOTTOM
+	mov ax, 0ffffh
+	mov dx, 7fffh
+wall_bsilheight:
+	mov [di+DS_BSILHEIGHT], ax
+	mov [di+DS_BSILHEIGHT+2], dx
+wall_floor_done:
+
+	jumple wall_high, wall_top, wall_ceiling_not_lower
+	les si, dword ptr _frontsector
+	mov ax, es:[si+SECTOR_CEILING]
+	mov dx, es:[si+SECTOR_CEILING+2]
+	jmp short wall_tsilheight
+wall_ceiling_not_lower:
+	cmp wall_high+2, 0			; is the back ceiling below the view?
+	jge wall_ceiling_done
+	xor ax, ax
+	mov dx, 8000h
+wall_tsilheight:
+	or bl, SIL_TOP
+	mov [di+DS_TSILHEIGHT], ax
+	mov [di+DS_TSILHEIGHT+2], dx
+wall_ceiling_done:
+	mov [di+DS_SILHOUETTE], bx
+wall_silhouette_done:
+
+	; bl = markfloor, bh = markceiling
+	mov bx, 0101h
+	jumple wall_high, wall_bottom, wall_marked	; closed door
+	jumple wall_top, wall_low, wall_marked
+	xor bx, bx
+wall_marked:
+	call initmarks				; before wall_top changes
+
+	push ds
+	les si, dword ptr _backsector
+	lds di, dword ptr _frontsector
+	mov ax, es:[si+SECTOR_LIGHT]
+	cmp ax, [di+SECTOR_LIGHT]
+	je wall_same_light
+	mov bx, 0101h
+wall_same_light:
+	mov ax, es:[si+SECTOR_FLOORPIC]
+	cmp ax, [di+SECTOR_FLOORPIC]
+	je wall_same_floorpic
+	mov bl, 1
+wall_same_floorpic:
+	mov ax, es:[si+SECTOR_CEILINGPIC]
+	mov dx, [di+SECTOR_CEILINGPIC]
+	pop ds
+	cmp ax, dx
+	je wall_same_ceilingpic
+	mov bh, 1
+	jmp short wall_no_sky
+wall_same_ceilingpic:
+	; hack to allow height changes in outdoor areas
+	cmp ax, SKYFLATNUM
+	jne wall_no_sky
+	mov ax, wall_high
+	mov wall_top, ax
+	mov ax, wall_high+2
+	mov wall_top+2, ax
+wall_no_sky:
+
+	mov ax, wall_low
+	cmp ax, wall_bottom
+	jne wall_other_floor
+	mov ax, wall_low+2
+	cmp ax, wall_bottom+2
+	je wall_same_floor
+wall_other_floor:
+	mov bl, 1
+wall_same_floor:
+	mov ax, wall_high
+	cmp ax, wall_top
+	jne wall_other_ceiling
+	mov ax, wall_high+2
+	cmp ax, wall_top+2
+	je wall_same_ceiling
+wall_other_ceiling:
+	mov bh, 1
+wall_same_ceiling:
+	and seg_marks, bx
+
+	jumple wall_top, wall_high, wall_no_top
+	loadtexture SIDE_TOP, _toptexture, _textoptexture
+	mov ax, wall_top
+	mov dx, wall_top+2
+	test wall_flags, ML_DONTPEGTOP
+	jnz wall_top_ok
+	mov bx, si
+	shl bx, 1
+	les di, dword ptr _textureheight
+	mov ax, wall_high
+	mov dx, wall_high+2
+	add dx, es:[bx+di]
+wall_top_ok:
+	mov _rw_toptexturemid, ax
+	mov _rw_toptexturemid+2, dx
+	addrowoffset _toptexture, _rw_toptexturemid
+	projectheight wall_high, _pixhigh, _pixhighstep
+wall_no_top:
+
+	jumple wall_low, wall_bottom, wall_no_bottom
+	loadtexture SIDE_BOTTOM, _bottomtexture, _texbottomtexture
+	mov ax, wall_low
+	mov dx, wall_low+2
+	test wall_flags, ML_DONTPEGBOTTOM
+	jz wall_bottom_ok
+	mov ax, wall_top
+	mov dx, wall_top+2
+wall_bottom_ok:
+	mov _rw_bottomtexturemid, ax
+	mov _rw_bottomtexturemid+2, dx
+	addrowoffset _bottomtexture, _rw_bottomtexturemid
+	projectheight wall_low, _pixlow, _pixlowstep
+wall_no_bottom:
+
+	; allocate space for masked texture tables
+	les bx, dword ptr wall_side
+	cmp word ptr es:[bx+SIDE_MIDDLE], 0
+	je wall_no_masked
+	mov _maskedtexture, 1
+	mov di, _ds_p
+	mov ax, _lastopening
+	mov dx, wall_count
+	shl dx, 1
+	add dx, ax
+	mov _lastopening, dx
+	sub ax, wall_start
+	sub ax, wall_start
+	mov _maskedtexturecol, ax
+	mov [di+DS_MASKEDTEXTURECOL], ax
+	jmp short wall_textured
+wall_no_masked:
+	mov ax, _toptexture
+	or ax, _bottomtexture
+	mov seg_textured, 0
+	jz wall_offset_done
+
+	; calculate rw_offset (only needed for textured lines)
+wall_textured:
+	mov seg_textured, 1
+	mov ax, wall_angle
+	call finesineapprox_
+	neg dx
+	neg ax
+	sbb dx, 0
+	call distmul
+	les bx, dword ptr wall_side
+	add dx, es:[bx+SIDE_XOFFSET]
+	les bx, dword ptr _curline
+	add dx, es:[bx+SEG_OFFSET]
+	mov _rw_offset, dx
+
+	mov ax, _viewangle16
+	add ax, 4000h				; ANG90_16
+	sub ax, _rw_normalangle
+	mov _rw_centerangle, ax
+wall_offset_done:
+
+	; calculate incremental stepping values for texture edges
+	projectheight wall_top, _topfrac, _topstep
+	projectheight wall_bottom, _bottomfrac, _bottomstep
+
+	; render it
+	cmp _ceilingplane_color, -1
+	jne wall_ceiling_ok
+	mov seg_markceiling, 0
+wall_ceiling_ok:
+	cmp _floorplane_color, -1
+	jne wall_floor_ok
+	mov seg_markfloor, 0
+wall_floor_ok:
+
+	mov _didsolidcol, 0
+	mov ax, wall_start
+	call renderloop
+
+	mov di, _ds_p
+	mov bx, [di+DS_SILHOUETTE]
+
+	; cph - if a column was made solid by this wall, we _must_ save full clipping info
+	cmp _didsolidcol, 0			; only set for two sided lines
+	je wall_not_solid
+	les si, dword ptr _backsector
+	test bl, SIL_BOTTOM
+	jnz wall_solid_top
+	mov ax, es:[si+SECTOR_FLOOR]
+	mov dx, es:[si+SECTOR_FLOOR+2]
+	mov [di+DS_BSILHEIGHT], ax
+	mov [di+DS_BSILHEIGHT+2], dx
+wall_solid_top:
+	test bl, SIL_TOP
+	jnz wall_solid_done
+	mov ax, es:[si+SECTOR_CEILING]
+	mov dx, es:[si+SECTOR_CEILING+2]
+	mov [di+DS_TSILHEIGHT], ax
+	mov [di+DS_TSILHEIGHT+2], dx
+wall_solid_done:
+	mov bl, SIL_BOTH
+wall_not_solid:
+
+	; save sprite clipping info
+	mov bh, _maskedtexture
+	test bh, bh
+	jnz wall_save_top
+	test bl, SIL_TOP
+	jz wall_top_saved
+wall_save_top:
+	cmp word ptr [di+DS_SPRTOPCLIP], 0
+	jne wall_top_saved
+	mov si, offset DGROUP:_ceilingclip
+	call saveclip
+	mov [di+DS_SPRTOPCLIP], ax
+wall_top_saved:
+
+	test bh, bh
+	jnz wall_save_bottom
+	test bl, SIL_BOTTOM
+	jz wall_bottom_saved
+wall_save_bottom:
+	cmp word ptr [di+DS_SPRBOTTOMCLIP], 0
+	jne wall_bottom_saved
+	mov si, offset DGROUP:_floorclip
+	call saveclip
+	mov [di+DS_SPRBOTTOMCLIP], ax
+wall_bottom_saved:
+
+	test bh, bh
+	jz wall_done
+	test bl, SIL_TOP
+	jnz wall_masked_top
+	mov word ptr [di+DS_TSILHEIGHT], 0
+	mov word ptr [di+DS_TSILHEIGHT+2], 8000h
+wall_masked_top:
+	test bl, SIL_BOTTOM
+	jnz wall_masked_bottom
+	mov word ptr [di+DS_BSILHEIGHT], 0ffffh
+	mov word ptr [di+DS_BSILHEIGHT+2], 7fffh
+wall_masked_bottom:
+	mov bl, SIL_BOTH
+
+wall_done:
+	xor bh, bh
+	mov [di+DS_SILHOUETTE], bx
+	add di, DS_SIZE
+	mov _ds_p, di
+
+wall_return:
 	pop es
+	pop bp
 	pop di
 	pop si
 	pop cx
+	pop bx
 	ret
-I_CopyToScreen_ endp
+R_StoreWallRange_ endp
 
+
+; Nothing can be seen through drawseg di.
+wall_solid proc near
+	mov word ptr [di+DS_SILHOUETTE], SIL_BOTH
+	mov word ptr [di+DS_SPRTOPCLIP], offset DGROUP:_screenheightarray
+	mov word ptr [di+DS_SPRBOTTOMCLIP], offset DGROUP:_negonearray
+	mov word ptr [di+DS_BSILHEIGHT], 0ffffh
+	mov word ptr [di+DS_BSILHEIGHT+2], 7fffh
+	mov word ptr [di+DS_TSILHEIGHT], 0
+	mov word ptr [di+DS_TSILHEIGHT+2], 8000h
+	ret
+wall_solid endp
+
+
+; Marks the floor and the ceiling.
+; If a floor / ceiling plane is on the wrong side of the view
+; plane, it is definitely invisible and doesn't need to be marked.
+; Changes ax, si and es.
+initmarks proc near
+	mov seg_marks, 0101h
+	cmp wall_bottom+2, 0		; above view plane
+	jl initmarks_ceiling
+	mov seg_markfloor, 0
+initmarks_ceiling:
+	mov ax, wall_top+2			; below view plane
+	test ax, ax
+	js initmarks_sky
+	or ax, wall_top
+	jnz initmarks_done
+initmarks_sky:
+	les si, dword ptr _frontsector
+	cmp word ptr es:[si+SECTOR_CEILINGPIC], SKYFLATNUM
+	je initmarks_done
+	mov seg_markceiling, 0
+initmarks_done:
+	ret
+initmarks endp
+
+
+; Copies the clip values at si of this wall to the openings.
+; Changes cx, dx, si and es.
+;
+; output:
+;   ax = address of the value for column 0
+
+saveclip proc near
+	push di
+	push ds
+	pop es
+	mov dx, wall_start
+	shl dx, 1
+	add si, dx
+	mov di, _lastopening
+	mov ax, di
+	sub ax, dx
+	mov cx, wall_count
+	cld
+	rep movsw
+	mov _lastopening, di
+	pop di
+	ret
+saveclip endp
+
+
+; dx = (wall_dist * dx:ax) >> FRACBITS
+; Changes ax, bx and cx.
+distmul proc near
+	mov cx, ax
+	mov bx, dx					; 0 or -1
+	mul wall_dist
+	and bx, wall_dist
+	sub dx, bx
+	cmp wall_dist, 0
+	jge distmul_ok
+	sub dx, cx
+distmul_ok:
+	ret
+distmul endp
+
+
+; dx:ax = FixedMul(dx:ax, cx:bx)
+; It's fast if cx is 0 or -1.
+; Changes bx, cx and si.
+wallmul proc near
+	mov si, dx
+	jcxz wallmul_small
+	inc cx
+	jz wallmul_negative
+	dec cx
+	call FixedMul_
+	ret
+
+wallmul_negative:				; the same, minus dx:ax
+	push ax
+	push dx
+	call wallmul_small
+	pop bx
+	pop cx
+	sub ax, cx
+	sbb dx, bx
+	ret
+
+wallmul_small:
+	mul bx
+	mov cx, dx
+	mov ax, si
+	cwd
+	and dx, bx
+	xor si, si
+	sub si, dx
+	mul bx
+	add ax, cx
+	adc dx, si
+	ret
+wallmul endp
+
+
+; ax = Mod(ax, textureheight[bx])
+; Changes bx, cx, dx, si and es.
+modheight proc near
+	shl bx, 1
+	les si, dword ptr _textureheight
+	mov bx, es:[bx+si]
+	mov cx, bx
+	dec cx
+	test bx, cx
+	jnz modheight_div
+	and ax, cx
+	ret
+modheight_div:
+	cwd
+	idiv bx
+	xchg ax, dx
+	test ax, ax
+	jns modheight_ok
+	add ax, bx
+modheight_ok:
+	ret
+modheight endp
 
 
 ; void V_DrawPost2(uint8_t __far* dest, const byte __far* source, uint16_t masks, uint16_t count, uint16_t oddrow)

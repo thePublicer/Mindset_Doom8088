@@ -80,13 +80,20 @@ typedef struct drawseg_s
 
 #define MAXDRAWSEGS   128
 
-static drawseg_t _s_drawsegs[MAXDRAWSEGS];
+#if defined MINDSET
+// used by R_StoreWallRange(), which is in i_vminda.asm
+#define WALL_STATIC
+#else
+#define WALL_STATIC static
+#endif
+
+WALL_STATIC drawseg_t _s_drawsegs[MAXDRAWSEGS];
 
 
 #define MAXOPENINGS (VIEWWINDOWWIDTH*16)
 
-static int16_t openings[MAXOPENINGS];
-static int16_t* lastopening;
+WALL_STATIC int16_t openings[MAXOPENINGS];
+WALL_STATIC int16_t* lastopening;
 
 
 #if VIEWWINDOWWIDTH == 240
@@ -138,18 +145,18 @@ static const angle16_t* tantoangle16Table = ((angle16_t*)&tantoangleTable[0]);
 #define tantoangle16(t) tantoangle16Table[(t)*2]
 
 
-static const uint16_t finetangentTable_part_3[1024];
+WALL_STATIC const uint16_t finetangentTable_part_3[1024];
 #if VIEWWINDOWWIDTH == 240
 static const fixed_t  __far finetangentTable_part_4[1024];
 #else
-static const fixed_t  finetangentTable_part_4[1024];
+WALL_STATIC const fixed_t  finetangentTable_part_4[1024];
 #endif
 
-static int16_t floorclip[VIEWWINDOWWIDTH];
-static int16_t ceilingclip[VIEWWINDOWWIDTH];
+WALL_STATIC int16_t floorclip[VIEWWINDOWWIDTH];
+WALL_STATIC int16_t ceilingclip[VIEWWINDOWWIDTH];
 
 
-static int16_t screenheightarray[VIEWWINDOWWIDTH] =
+WALL_STATIC int16_t screenheightarray[VIEWWINDOWWIDTH] =
 {
 #if VIEWWINDOWWIDTH == 240
 	VIEWWINDOWHEIGHT, VIEWWINDOWHEIGHT, VIEWWINDOWHEIGHT, VIEWWINDOWHEIGHT, VIEWWINDOWHEIGHT, VIEWWINDOWHEIGHT,
@@ -282,7 +289,7 @@ static int16_t screenheightarray[VIEWWINDOWWIDTH] =
 #endif
 };
 
-static int16_t negonearray[VIEWWINDOWWIDTH] =
+WALL_STATIC int16_t negonearray[VIEWWINDOWWIDTH] =
 {
 #if VIEWWINDOWWIDTH == 240
 	-1, -1, -1, -1, -1, -1,
@@ -424,7 +431,7 @@ int16_t numnodes;
 const mapnode_t __far* nodes;
 
 #if defined FLAT_SPAN
-static fixed_t  viewx, viewy, viewz;
+WALL_STATIC fixed_t  viewx, viewy, viewz;
 static fixed_t  viewcos, viewsin;
 #else
 fixed_t  viewx, viewy, viewz;
@@ -432,51 +439,55 @@ fixed_t  viewcos, viewsin;
 #endif
 
 angle_t  viewangle;
-static angle16_t viewangle16;
+WALL_STATIC angle16_t viewangle16;
 
-static byte solidcol[VIEWWINDOWWIDTH];
+WALL_STATIC byte solidcol[VIEWWINDOWWIDTH];
 
-static const seg_t     __far* curline;
+WALL_STATIC const seg_t     __far* curline;
+#if !defined MINDSET
 static side_t    __far* sidedef;
-static line_t    __far* linedef;
-static sector_t  __far* frontsector;
-static sector_t  __far* backsector;
-static drawseg_t *ds_p;
+#endif
+WALL_STATIC line_t    __far* linedef;
+WALL_STATIC sector_t  __far* frontsector;
+WALL_STATIC sector_t  __far* backsector;
+WALL_STATIC drawseg_t *ds_p;
 
 #if defined FLAT_SPAN
-static int16_t floorplane_color;
-static int16_t ceilingplane_color;
+WALL_STATIC int16_t floorplane_color;
+WALL_STATIC int16_t ceilingplane_color;
 #else
 static visplane_t __far* floorplane;
 static visplane_t __far* ceilingplane;
 #endif
 
-static angle16_t             rw_angle1;
+WALL_STATIC angle16_t             rw_angle1;
 
-static angle16_t         rw_normalangle; // angle to line origin
-static int16_t         rw_distance;
+WALL_STATIC angle16_t         rw_normalangle; // angle to line origin
+WALL_STATIC int16_t         rw_distance;
 
-static int16_t      rw_stopx;
+WALL_STATIC int16_t      rw_stopx;
 
-static fixed_t  rw_scale;
-static fixed_t  rw_scalestep;
+WALL_STATIC fixed_t  rw_scale;
+WALL_STATIC fixed_t  rw_scalestep;
 
+#if !defined MINDSET
 static int32_t      worldtop;
 static int32_t      worldbottom;
+#endif
 
-static boolean didsolidcol; /* True if at least one column was marked solid */
+WALL_STATIC boolean didsolidcol; /* True if at least one column was marked solid */
 
-static boolean  maskedtexture;
-static int16_t      toptexture;
-static int16_t      bottomtexture;
-static int16_t      midtexture;
-static const texture_t __far* textoptexture;
-static const texture_t __far* texbottomtexture;
-static const texture_t __far* texmidtexture;
+WALL_STATIC boolean  maskedtexture;
+WALL_STATIC int16_t      toptexture;
+WALL_STATIC int16_t      bottomtexture;
+WALL_STATIC int16_t      midtexture;
+WALL_STATIC const texture_t __far* textoptexture;
+WALL_STATIC const texture_t __far* texbottomtexture;
+WALL_STATIC const texture_t __far* texmidtexture;
 
-static fixed_t  rw_midtexturemid;
-static fixed_t  rw_toptexturemid;
-static fixed_t  rw_bottomtexturemid;
+WALL_STATIC fixed_t  rw_midtexturemid;
+WALL_STATIC fixed_t  rw_toptexturemid;
+WALL_STATIC fixed_t  rw_bottomtexturemid;
 
 const uint8_t fullcolormap[COLORMAP_SIZE * NUM_COLORMAPS];
 const uint8_t* fixedcolormap;
@@ -489,30 +500,32 @@ static int16_t   *mceilingclip; // dropoff overflow
 static fixed_t spryscale;
 static fixed_t sprtopscreen;
 
-static angle16_t  rw_centerangle;
-static int16_t  rw_offset;
-static int16_t      rw_lightlevel;
+WALL_STATIC angle16_t  rw_centerangle;
+WALL_STATIC int16_t  rw_offset;
+WALL_STATIC int16_t      rw_lightlevel;
 
-static int16_t      *maskedtexturecol; // dropoff overflow
+WALL_STATIC int16_t      *maskedtexturecol; // dropoff overflow
 
 int16_t   __far* textureheight; //needed for texture pegging (and TFE fix - killough)
 
 int16_t       __far* texturetranslation;
 
 
-static fixed_t  topfrac;
-static fixed_t  topstep;
-static fixed_t  bottomfrac;
-static fixed_t  bottomstep;
+WALL_STATIC fixed_t  topfrac;
+WALL_STATIC fixed_t  topstep;
+WALL_STATIC fixed_t  bottomfrac;
+WALL_STATIC fixed_t  bottomstep;
 
-static fixed_t  pixhigh;
-static fixed_t  pixlow;
+WALL_STATIC fixed_t  pixhigh;
+WALL_STATIC fixed_t  pixlow;
 
-static fixed_t  pixhighstep;
-static fixed_t  pixlowstep;
+WALL_STATIC fixed_t  pixhighstep;
+WALL_STATIC fixed_t  pixlowstep;
 
+#if !defined MINDSET
 static int32_t      worldhigh;
 static int32_t      worldlow;
+#endif
 
 
 uint16_t validcount = 1;         // increment every time a check is made
@@ -934,7 +947,7 @@ static angle16_t R_PointToAngle16(int16_t x, int16_t y)
 #define SLOPEBITS    11
 #define DBITS      (FRACBITS-SLOPEBITS)
 
-static CONSTFUNC int16_t R_PointToDist(int16_t x, int16_t y)
+WALL_STATIC CONSTFUNC int16_t R_PointToDist(int16_t x, int16_t y)
 {
     if (viewx == (fixed_t)x << FRACBITS && viewy == (fixed_t)y << FRACBITS)
         return 0;
@@ -1571,7 +1584,7 @@ static void R_ClearSprites(void)
 // rw_distance must be calculated first.
 //
 
-static fixed_t R_ScaleFromGlobalAngle(int16_t x)
+WALL_STATIC fixed_t R_ScaleFromGlobalAngle(int16_t x)
 {
   int16_t anglea = ANG90_16 + xtoviewangleTable[x];
   int16_t angleb = anglea + viewangle16 - rw_normalangle;
@@ -1880,7 +1893,7 @@ static const byte __far* R_ComposeColumn(const int16_t texture, const texture_t 
     return colcache;
 }
 
-static void R_DrawSegTextureColumn(const texture_t __far* tex, int16_t texture, int16_t texcolumn, draw_column_vars_t* dcvars)
+WALL_STATIC void R_DrawSegTextureColumn(const texture_t __far* tex, int16_t texture, int16_t texcolumn, draw_column_vars_t* dcvars)
 {
     if (!tex->overlapped)
     {
@@ -1923,6 +1936,9 @@ static void R_DrawSegTextureColumn(const texture_t __far* tex, int16_t texture, 
 // CALLED: CORE LOOPING ROUTINE.
 //
 
+#if defined MINDSET
+void R_StoreWallRange(const int16_t start, const int16_t stop);
+#else
 static void R_RenderSegLoop(int16_t rw_x, boolean segtextured, boolean markfloor, boolean markceiling)
 {
     draw_column_vars_t dcvars;
@@ -2120,7 +2136,9 @@ static void R_RenderSegLoop(int16_t rw_x, boolean segtextured, boolean markfloor
         ceilingclip[rw_x] = cc_rwx;
     }
 }
+#endif
 
+#if !defined MINDSET
 static boolean R_CheckOpenings(const int16_t start)
 {
     int16_t pos = lastopening - openings;
@@ -2133,6 +2151,7 @@ static boolean R_CheckOpenings(const int16_t start)
 
     return need <= MAXOPENINGS;
 }
+#endif
 
 
 static void R_ClearOpeningClippingDetermination(void)
@@ -2149,6 +2168,7 @@ static void R_ClearOpenings(void)
 }
 
 
+#if !defined MINDSET
 /* CPhipps -
  * Mod - returns a % b, guaranteeing 0 <= a < b
  * (notice that the C standard for % does not guarantee this)
@@ -2488,6 +2508,7 @@ static void R_StoreWallRange(const int16_t start, const int16_t stop)
 
     ds_p++;
 }
+#endif
 
 
 // killough 1/18/98 -- This function is used to fix the automap bug which
@@ -3839,7 +3860,7 @@ static const angle_t tantoangleTable[2049] =
 
 // Tangens LUT.
 // Should work with BAM fairly well (12 of 16bit, effectively, by shifting).
-static const uint16_t finetangentTable_part_3[1024] =
+WALL_STATIC const uint16_t finetangentTable_part_3[1024] =
 {
     25,75,125,175,226,276,326,376,
     427,477,527,578,628,678,728,779,
@@ -3974,7 +3995,7 @@ static const uint16_t finetangentTable_part_3[1024] =
 #if VIEWWINDOWWIDTH == 240
 static const fixed_t __far finetangentTable_part_4[1024] =
 #else
-static const fixed_t finetangentTable_part_4[1024] =
+WALL_STATIC const fixed_t finetangentTable_part_4[1024] =
 #endif
 {
     65586,65686,65787,65888,65989,66091,66192,66294,

@@ -79,7 +79,10 @@ static int16_t numlumps;
 
 static filelump_t __far* fileinfo;
 
-static void __far*__far* lumpcache;
+#if !defined MINDSET
+static	// used by R_StoreWallRange() in i_vminda.asm
+#endif
+void __far*__far* lumpcache;
 
 //
 // LUMP BASED ROUTINES.

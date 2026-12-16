@@ -48,6 +48,7 @@
 #include "w_wad.h"
 #include "s_sound.h"
 #include "v_video.h"
+#include "i_video.h"
 #include "f_finale.h"
 #include "f_wipe.h"
 #include "m_menu.h"
@@ -153,6 +154,10 @@ static void D_Display (void)
 
     if (nodrawers)                    // for comparative timing / profiling
         return;
+
+#if defined MINDSET
+    I_WaitForScreenCopy();  // the last frame may still be on its way to the screen
+#endif
 
     // save the current screen if about to wipe
     boolean wipe = (_g_gamestate != wipegamestate);
