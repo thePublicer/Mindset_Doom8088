@@ -207,6 +207,7 @@ typedef struct msecnode_s
   struct msecnode_s __far* m_sprev;  // prev msecnode_t for this sector
   struct msecnode_s __far* m_snext;  // next msecnode_t for this sector
   boolean visited; // killough 4/4/98, 4/7/98: used in search algorithms
+  uint8_t padding; // keeps nodes at even addresses
 } msecnode_t;
 
 //

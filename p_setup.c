@@ -590,6 +590,10 @@ void P_SetupLevel(int16_t map)
 
     P_InitThinkers();
 
+#if defined MINDSET
+    P_ForgetBoxLines();
+#endif
+
     _g_leveltime = 0;
     _g_totallive = 0;
 

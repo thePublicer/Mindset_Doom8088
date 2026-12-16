@@ -777,7 +777,10 @@ void P_MobjThinker (mobj_t __far* mobj)
 //Thinker function for stuff that doesn't need to do anything
 //interesting.
 //Just cycles through the states. Allows sprite animation to work.
-static void P_MobjBrainlessThinker(mobj_t __far* mobj)
+#if !defined MINDSET
+static
+#endif
+void P_MobjBrainlessThinker(mobj_t __far* mobj)
 {
     // cycle through states,
     // calling action functions at transitions

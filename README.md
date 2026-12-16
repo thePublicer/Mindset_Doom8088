@@ -182,10 +182,11 @@ It needs a hard disk and DOS.
 
 4) Copy `DOOM8088.EXE` and `DOOMMIND.WAD` to the same directory on the Mindset.
 
-Speed of `-timedemo demo3` on an emulated Mindset II:
+Speed of demo3 on an emulated Mindset II, in frames per second. `-timedemo` runs the game logic once per frame. When
+playing, the game logic runs up to four times per frame to keep up, so that's slower:
 
-|Effective resolution|Frames per second|
-|--------------------|-----------------|
-|30x128              |3.1              |
-|60x128              |2.6              |
-|120x128             |1.9              |
+|Effective resolution|`-timedemo`|Playing|
+|--------------------|-----------|-------|
+|30x128              |3.5        |1.8    |
+|60x128              |2.8        |1.6    |
+|120x128             |2.0        |1.3    |

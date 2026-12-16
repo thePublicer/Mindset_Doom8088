@@ -31,7 +31,7 @@ SMALL="$SMALL m_cheat m_menu m_random p_doors p_enemy p_floor p_inter p_lights p
 SMALL="$SMALL p_switch p_telept p_tick p_user r_sky r_things s_sound sounds st_pal st_stuff v_video wi_lib"
 SMALL="$SMALL wi_stuff z_bmallo"
 
-ASM="i_vminda m_fixwc"
+ASM="i_vminda m_fixwc p_minda"
 
 mkdir -p $DIR
 

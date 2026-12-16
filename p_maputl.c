@@ -128,6 +128,10 @@ int16_t PUREFUNC P_BoxOnLineSide(const fixed_t *tmbox, const line_t __far* ld)
 //
 // killough 5/3/98: reformatted, cleaned up
 
+#if defined MINDSET
+// in p_minda.asm
+int16_t PUREFUNC P_PointOnDivlineSide(fixed_t x, fixed_t y, const divline_t *line);
+#else
 static int16_t PUREFUNC P_PointOnDivlineSide(fixed_t x, fixed_t y, const divline_t *line)
 {
   return
@@ -137,6 +141,7 @@ static int16_t PUREFUNC P_PointOnDivlineSide(fixed_t x, fixed_t y, const divline
     //FixedMul(y>>8, line->dx>>8) >= FixedMul(line->dy>>8, x>>8);
     (y >> 8) * (line->dx >> 16) >= (line->dy >> 16) * (x >> 8);
 }
+#endif
 
 //
 // P_MakeDivline
@@ -450,6 +455,47 @@ boolean P_BlockLinesIterator(int16_t x, int16_t y, boolean func(line_t __far*))
 
     return true;  // everything was checked
 }
+
+#if !defined MINDSET
+//
+// P_BoxLinesIterator
+// Calls func for all the lines that cross _g_tmbbox, until it returns false.
+// The Mindset version is in p_minda.asm
+//
+
+static boolean (*boxlinesfunc)(line_t __far*);
+
+static boolean PIT_BoxLine(line_t __far* ld)
+{
+  if (_g_tmbbox[BOXRIGHT]  <= (fixed_t)ld->bbox[BOXLEFT]   << FRACBITS
+   || _g_tmbbox[BOXLEFT]   >= (fixed_t)ld->bbox[BOXRIGHT]  << FRACBITS
+   || _g_tmbbox[BOXTOP]    <= (fixed_t)ld->bbox[BOXBOTTOM] << FRACBITS
+   || _g_tmbbox[BOXBOTTOM] >= (fixed_t)ld->bbox[BOXTOP]    << FRACBITS)
+    return true; // didn't hit it
+
+  if (P_BoxOnLineSide(_g_tmbbox, ld) != -1)
+    return true; // didn't hit it
+
+  return boxlinesfunc(ld);
+}
+
+boolean P_BoxLinesIterator(boolean func(line_t __far*))
+{
+  const int16_t xl = (_g_tmbbox[BOXLEFT]   - _g_bmaporgx) >> MAPBLOCKSHIFT;
+  const int16_t xh = (_g_tmbbox[BOXRIGHT]  - _g_bmaporgx) >> MAPBLOCKSHIFT;
+  const int16_t yl = (_g_tmbbox[BOXBOTTOM] - _g_bmaporgy) >> MAPBLOCKSHIFT;
+  const int16_t yh = (_g_tmbbox[BOXTOP]    - _g_bmaporgy) >> MAPBLOCKSHIFT;
+
+  boxlinesfunc = func;
+
+  for (int16_t bx = xl; bx <= xh; bx++)
+    for (int16_t by = yl; by <= yh; by++)
+      if (!P_BlockLinesIterator(bx, by, PIT_BoxLine))
+        return false;
+
+  return true;
+}
+#endif
 
 //
 // P_BlockThingsIterator

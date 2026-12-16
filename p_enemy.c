@@ -198,12 +198,7 @@ static void P_DoNewChaseDir(mobj_t __far* actor, fixed_t deltax, fixed_t deltay)
 
 static boolean PIT_AvoidDropoff(line_t __far* line)
 {
-  if (LN_BACKSECTOR(line)                                               && // Ignore one-sided linedefs
-      _g_tmbbox[BOXRIGHT]  > (fixed_t)line->bbox[BOXLEFT]   << FRACBITS &&
-      _g_tmbbox[BOXLEFT]   < (fixed_t)line->bbox[BOXRIGHT]  << FRACBITS &&
-      _g_tmbbox[BOXTOP]    > (fixed_t)line->bbox[BOXBOTTOM] << FRACBITS && // Linedef must be contacted
-      _g_tmbbox[BOXBOTTOM] < (fixed_t)line->bbox[BOXTOP]    << FRACBITS &&
-      P_BoxOnLineSide(_g_tmbbox, line) == -1)
+  if (LN_BACKSECTOR(line)) // Ignore one-sided linedefs. P_BoxLinesIterator already checked that the linedef is contacted
     {
       fixed_t front = LN_FRONTSECTOR(line)->floorheight;
       fixed_t back  = LN_BACKSECTOR(line)->floorheight;
@@ -234,11 +229,10 @@ static boolean PIT_AvoidDropoff(line_t __far* line)
 
 static boolean P_AvoidDropoff(mobj_t __far* actor)
 {
-  int16_t yh=((_g_tmbbox[BOXTOP]   = actor->y+actor->radius)-_g_bmaporgy)>>MAPBLOCKSHIFT;
-  int16_t yl=((_g_tmbbox[BOXBOTTOM]= actor->y-actor->radius)-_g_bmaporgy)>>MAPBLOCKSHIFT;
-  int16_t xh=((_g_tmbbox[BOXRIGHT] = actor->x+actor->radius)-_g_bmaporgx)>>MAPBLOCKSHIFT;
-  int16_t xl=((_g_tmbbox[BOXLEFT]  = actor->x-actor->radius)-_g_bmaporgx)>>MAPBLOCKSHIFT;
-  int16_t bx, by;
+  _g_tmbbox[BOXTOP]   =actor->y+actor->radius;
+  _g_tmbbox[BOXBOTTOM]=actor->y-actor->radius;
+  _g_tmbbox[BOXRIGHT] =actor->x+actor->radius;
+  _g_tmbbox[BOXLEFT]  =actor->x-actor->radius;
 
   floorz = actor->z;            // remember floor height
 
@@ -247,9 +241,7 @@ static boolean P_AvoidDropoff(mobj_t __far* actor)
   // check lines
 
   validcount++;
-  for (bx=xl ; bx<=xh ; bx++)
-    for (by=yl ; by<=yh ; by++)
-      P_BlockLinesIterator(bx, by, PIT_AvoidDropoff);  // all contacted lines
+  P_BoxLinesIterator(PIT_AvoidDropoff);  // all contacted lines
 
   return (dropoff_deltax | dropoff_deltay) != 0;   // Non-zero if movement prescribed
 }

@@ -215,6 +215,7 @@ typedef struct mobj_s
     //More drawing info: to determine current sprite.
     angle_t             angle;  // orientation
     spritenum_t         sprite; // used to find patch_t and flip value
+    mobjtype_t          type;   // here it keeps the other fields at even offsets
     uint16_t            frame;  // might be ORed with FF_FULLBRIGHT
 
     // Interaction info, by BLOCKMAP.
@@ -241,8 +242,6 @@ typedef struct mobj_s
     fixed_t             momz;
 
     int16_t             health;
-
-    mobjtype_t          type;
 
     int16_t             tics;   // state tic counter
     const state_t*      state;

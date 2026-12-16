@@ -51,7 +51,10 @@ typedef struct {
 } los_t;
 
 
-static los_t los;
+#if !defined MINDSET
+static
+#endif
+los_t los;
 
 
 //
@@ -94,6 +97,93 @@ static uint16_t PUREFUNC P_InterceptVector2(const divline_t *v2, const divline_t
 }
 
 
+#if defined MINDSET
+// P_CrossSubsector and P_CrossBSPNode are in p_minda.asm, except for this
+
+//
+// P_IsLineCrossingTrace
+// Returns true if the vertices of the line are at different sides of a
+// horizontal or vertical strace.
+//
+
+boolean P_IsLineCrossingTrace(const line_t __far* line)
+{
+    fixed_t v1x = (fixed_t)line->v1.x<<FRACBITS;
+    fixed_t v1y = (fixed_t)line->v1.y<<FRACBITS;
+    fixed_t v2x = (fixed_t)line->v2.x<<FRACBITS;
+    fixed_t v2y = (fixed_t)line->v2.y<<FRACBITS;
+
+    return P_DivlineSide(v1x, v1y, &los.strace) != P_DivlineSide(v2x, v2y, &los.strace);
+}
+
+
+//
+// P_CrossSightLine
+// Returns true if strace crosses a line that's on its way successfully.
+//
+
+boolean P_CrossSightLine(const line_t __far* line, const seg_t __far* seg)
+{
+    if (!(line->flags & ML_TWOSIDED))
+        return false;
+
+    // no wall to block sight with?
+    const sector_t __far* front = &_g_sectors[seg->frontsectornum];
+    const sector_t __far* back  = &_g_sectors[seg->backsectornum];
+    if (front->floorheight == back->floorheight && front->ceilingheight == back->ceilingheight)
+        return true;
+
+    // possible occluder
+    // because of ceiling height differences
+    const fixed_t opentop = front->ceilingheight < back->ceilingheight ?
+                front->ceilingheight : back->ceilingheight ;
+
+    // because of floor height differences
+    const fixed_t openbottom = front->floorheight > back->floorheight ?
+                front->floorheight : back->floorheight ;
+
+    // cph - reject if does not intrude in the z-space of the possible LOS
+    if ((opentop >= los.maxz) && (openbottom <= los.minz))
+        return true;
+
+    // cph - if bottom >= top or top < minz or bottom > maxz then it must be
+    // solid wrt this LOS
+    if ((openbottom >= opentop) || (opentop < los.minz) || (openbottom > los.maxz))
+        return false;
+
+    divline_t divl;
+    divl.x  = (fixed_t)line->v1.x<<FRACBITS;
+    divl.y  = (fixed_t)line->v1.y<<FRACBITS;
+    divl.dx = ((fixed_t)line->v2.x<<FRACBITS) - divl.x;
+    divl.dy = ((fixed_t)line->v2.y<<FRACBITS) - divl.y;
+
+    // crosses a two sided line
+    uint16_t frac = P_InterceptVector2(&los.strace, &divl);
+
+    if (front->floorheight != back->floorheight)
+    {
+        fixed_t slope = frac != 0 ? ((openbottom - los.sightzstart) >> FRACBITS) * FixedReciprocalSmall(frac) : INT32_MAX;
+        if (slope > los.bottomslope)
+            los.bottomslope = slope;
+    }
+
+    if (front->ceilingheight != back->ceilingheight)
+    {
+        fixed_t slope = frac != 0 ? ((opentop - los.sightzstart) >> FRACBITS) * FixedReciprocalSmall(frac) : INT32_MAX;
+        if (slope < los.topslope)
+            los.topslope = slope;
+    }
+
+    if (los.topslope <= los.bottomslope)
+        return false;               // stop
+
+    return true;
+}
+
+
+boolean P_CrossBSPNode(int16_t bspnum);
+
+#else
 //
 // P_CrossSubsector
 // Returns true
@@ -228,6 +318,7 @@ static boolean P_CrossBSPNode(int16_t bspnum)
     }
     return P_CrossSubsector(bspnum == -1 ? 0 : bspnum & ~NF_SUBSECTOR);
 }
+#endif
 
 
 static uint32_t linearAddress(const void __far* ptr)

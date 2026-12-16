@@ -189,6 +189,10 @@ thinker_t __far* P_NextThinker(thinker_t __far* th)
 // external and using P_RemoveThinkerDelayed() implicitly.
 //
 
+#if defined MINDSET
+// in p_minda.asm
+void P_RunThinkers(void);
+#else
 static void P_RunThinkers (void)
 {
     thinker_t __far* th = _g_thinkerclasscap.next;
@@ -203,6 +207,7 @@ static void P_RunThinkers (void)
         th = th_next;
     }
 }
+#endif
 
 
 void P_Ticker (void)

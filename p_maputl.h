@@ -78,6 +78,17 @@ void    P_UnsetThingPosition(mobj_t __far* thing);
 void    P_SetThingPosition(mobj_t __far* thing);
 boolean P_BlockLinesIterator (int16_t x, int16_t y, boolean func(line_t __far*));
 boolean P_BlockThingsIterator(int16_t x, int16_t y, boolean func(mobj_t __far*));
+
+// Calls func for all the lines that cross _g_tmbbox, until it returns false.
+// Increment validcount first.
+boolean P_BoxLinesIterator(boolean func(line_t __far*));
+
+#if defined MINDSET
+// P_BoxLinesIterator remembers the lines of the last box.
+// Call this when the lines aren't the same lines anymore.
+extern int16_t boxlines_count;
+#define P_ForgetBoxLines() (boxlines_count = -1)
+#endif
 boolean P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,
                        int16_t flags, boolean trav(intercept_t *));
 

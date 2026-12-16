@@ -714,6 +714,8 @@ static PUREFUNC int16_t R_PointOnSide(fixed_t x, fixed_t y, const mapnode_t __fa
 // R_PointInSubsector
 //
 
+#if !defined MINDSET
+// The Mindset version is in p_minda.asm
 subsector_t __far* R_PointInSubsector(fixed_t x, fixed_t y)
 {
 	static fixed_t prevx;
@@ -741,6 +743,7 @@ subsector_t __far* R_PointInSubsector(fixed_t x, fixed_t y)
 	prevr = &_g_subsectors[(int16_t)(nodenum & ~NF_SUBSECTOR)];
 	return prevr;
 }
+#endif
 
 
 #define SLOPERANGE 2048

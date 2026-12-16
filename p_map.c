@@ -51,9 +51,15 @@
 #include "globdata.h"
 
 
-static mobj_t    __far* tmthing;
-static fixed_t   tmx;
-static fixed_t   tmy;
+// The assembler code for the Mindset uses these too
+#if !defined MINDSET
+static
+#endif
+mobj_t __far* tmthing;
+#if !defined MINDSET
+static
+#endif
+fixed_t tmx, tmy;
 
 
 // The tm* items are used to hold information globally, usually for
@@ -244,14 +250,7 @@ boolean P_TeleportMove(mobj_t __far* thing, fixed_t x, fixed_t y, boolean boss)
 
 static boolean PIT_CheckLine (line_t __far* ld)
 {
-  if (_g_tmbbox[BOXRIGHT]  <= (fixed_t)ld->bbox[BOXLEFT]   << FRACBITS
-   || _g_tmbbox[BOXLEFT]   >= (fixed_t)ld->bbox[BOXRIGHT]  << FRACBITS
-   || _g_tmbbox[BOXTOP]    <= (fixed_t)ld->bbox[BOXBOTTOM] << FRACBITS
-   || _g_tmbbox[BOXBOTTOM] >= (fixed_t)ld->bbox[BOXTOP]    << FRACBITS)
-    return true; // didn't hit it
-
-  if (P_BoxOnLineSide(_g_tmbbox, ld) != -1)
-    return true; // didn't hit it
+  // P_BoxLinesIterator already checked that the line is hit
 
   // A line has been hit
 
@@ -318,27 +317,9 @@ static boolean PIT_CheckLine (line_t __far* ld)
 
 static boolean PIT_CheckThing(mobj_t __far* thing)
 {
-  fixed_t blockdist;
   int16_t damage;
 
-  // killough 11/98: add touchy things
-  if (!(thing->flags & (MF_SOLID|MF_SPECIAL|MF_SHOOTABLE)))
-    return true;
-
-  blockdist = thing->radius + tmthing->radius;
-
-  if (D_abs(thing->x - tmx) >= blockdist || D_abs(thing->y - tmy) >= blockdist)
-    return true; // didn't hit it
-
-  // killough 11/98:
-  //
-  // This test has less information content (it's almost always false), so it
-  // should not be moved up to first, as it adds more overhead than it removes.
-
-  // don't clip against self
-
-  if (thing == tmthing)
-    return true;
+  // P_BoxThingsIterator already checked that the thing is hit
 
   // missiles can hit other things
   // killough 8/10/98: bouncing non-solid things can hit other things too
@@ -406,6 +387,68 @@ static boolean PIT_CheckThing(mobj_t __far* thing)
 }
 
 
+#if defined MINDSET
+// in p_minda.asm
+boolean P_BoxThingsIterator(boolean func(mobj_t __far*));
+#else
+//
+// P_BoxThingsIterator
+// Calls func for all the things that tmthing would touch at (tmx, tmy), until
+// it returns false. Skips things that aren't solid, special or shootable.
+//
+
+static boolean (*boxthingsfunc)(mobj_t __far*);
+
+static boolean PIT_BoxThing(mobj_t __far* thing)
+{
+  fixed_t blockdist;
+
+  // killough 11/98: add touchy things
+  if (!(thing->flags & (MF_SOLID|MF_SPECIAL|MF_SHOOTABLE)))
+    return true;
+
+  blockdist = thing->radius + tmthing->radius;
+
+  if (D_abs(thing->x - tmx) >= blockdist || D_abs(thing->y - tmy) >= blockdist)
+    return true; // didn't hit it
+
+  // killough 11/98:
+  //
+  // This test has less information content (it's almost always false), so it
+  // should not be moved up to first, as it adds more overhead than it removes.
+
+  // don't clip against self
+
+  if (thing == tmthing)
+    return true;
+
+  return boxthingsfunc(thing);
+}
+
+static boolean P_BoxThingsIterator(boolean func(mobj_t __far*))
+{
+  // The bounding box is extended by MAXRADIUS
+  // because mobj_ts are grouped into mapblocks
+  // based on their origin point, and can overlap
+  // into adjacent blocks by up to MAXRADIUS units.
+
+  const int16_t xl = (_g_tmbbox[BOXLEFT]   - _g_bmaporgx - MAXRADIUS) >> MAPBLOCKSHIFT;
+  const int16_t xh = (_g_tmbbox[BOXRIGHT]  - _g_bmaporgx + MAXRADIUS) >> MAPBLOCKSHIFT;
+  const int16_t yl = (_g_tmbbox[BOXBOTTOM] - _g_bmaporgy - MAXRADIUS) >> MAPBLOCKSHIFT;
+  const int16_t yh = (_g_tmbbox[BOXTOP]    - _g_bmaporgy + MAXRADIUS) >> MAPBLOCKSHIFT;
+
+  boxthingsfunc = func;
+
+  for (int16_t bx = xl; bx <= xh; bx++)
+    for (int16_t by = yl; by <= yh; by++)
+      if (!P_BlockThingsIterator(bx, by, PIT_BoxThing))
+        return false;
+
+  return true;
+}
+#endif
+
+
 //
 // MOVEMENT CLIPPING
 //
@@ -437,12 +480,6 @@ static boolean PIT_CheckThing(mobj_t __far* thing)
 
 boolean P_CheckPosition(mobj_t __far* thing, fixed_t x, fixed_t y)
   {
-  int16_t     xl;
-  int16_t     xh;
-  int16_t     yl;
-  int16_t     yh;
-  int16_t     bx;
-  int16_t     by;
   subsector_t __far*  newsubsec;
 
   tmthing = thing;
@@ -473,33 +510,14 @@ boolean P_CheckPosition(mobj_t __far* thing, fixed_t x, fixed_t y)
     return true;
 
   // Check things first, possibly picking things up.
-  // The bounding box is extended by MAXRADIUS
-  // because mobj_ts are grouped into mapblocks
-  // based on their origin point, and can overlap
-  // into adjacent blocks by up to MAXRADIUS units.
 
-  xl = (_g_tmbbox[BOXLEFT]   - _g_bmaporgx - MAXRADIUS)>>MAPBLOCKSHIFT;
-  xh = (_g_tmbbox[BOXRIGHT]  - _g_bmaporgx + MAXRADIUS)>>MAPBLOCKSHIFT;
-  yl = (_g_tmbbox[BOXBOTTOM] - _g_bmaporgy - MAXRADIUS)>>MAPBLOCKSHIFT;
-  yh = (_g_tmbbox[BOXTOP]    - _g_bmaporgy + MAXRADIUS)>>MAPBLOCKSHIFT;
-
-
-  for (bx=xl ; bx<=xh ; bx++)
-    for (by=yl ; by<=yh ; by++)
-      if (!P_BlockThingsIterator(bx,by,PIT_CheckThing))
-        return false;
+  if (!P_BoxThingsIterator(PIT_CheckThing))
+    return false;
 
   // check lines
 
-  xl = (_g_tmbbox[BOXLEFT]   - _g_bmaporgx)>>MAPBLOCKSHIFT;
-  xh = (_g_tmbbox[BOXRIGHT]  - _g_bmaporgx)>>MAPBLOCKSHIFT;
-  yl = (_g_tmbbox[BOXBOTTOM] - _g_bmaporgy)>>MAPBLOCKSHIFT;
-  yh = (_g_tmbbox[BOXTOP]    - _g_bmaporgy)>>MAPBLOCKSHIFT;
-
-  for (bx=xl ; bx<=xh ; bx++)
-    for (by=yl ; by<=yh ; by++)
-      if (!P_BlockLinesIterator (bx,by,PIT_CheckLine))
-        return false; // doesn't fit
+  if (!P_BoxLinesIterator(PIT_CheckLine))
+    return false; // doesn't fit
 
   return true;
   }
@@ -1330,15 +1348,6 @@ void P_SetSeclist(msecnode_t __far* sectorList)
 
 static boolean PIT_GetSectors(line_t __far* ld)
   {
-  if (_g_tmbbox[BOXRIGHT]  <= (fixed_t)ld->bbox[BOXLEFT]   << FRACBITS ||
-      _g_tmbbox[BOXLEFT]   >= (fixed_t)ld->bbox[BOXRIGHT]  << FRACBITS ||
-      _g_tmbbox[BOXTOP]    <= (fixed_t)ld->bbox[BOXBOTTOM] << FRACBITS ||
-      _g_tmbbox[BOXBOTTOM] >= (fixed_t)ld->bbox[BOXTOP]    << FRACBITS)
-    return true;
-
-  if (P_BoxOnLineSide(_g_tmbbox, ld) != -1)
-    return true;
-
   // This line crosses through the object.
 
   // Collect the sector(s) from the line and add to the
@@ -1397,14 +1406,7 @@ void P_CreateSecNodeList(mobj_t __far* thing)
 
   validcount++; // used to make sure we only process a line once
 
-  int16_t xl = (_g_tmbbox[BOXLEFT]   - _g_bmaporgx) >> MAPBLOCKSHIFT;
-  int16_t xh = (_g_tmbbox[BOXRIGHT]  - _g_bmaporgx) >> MAPBLOCKSHIFT;
-  int16_t yl = (_g_tmbbox[BOXBOTTOM] - _g_bmaporgy) >> MAPBLOCKSHIFT;
-  int16_t yh = (_g_tmbbox[BOXTOP]    - _g_bmaporgy) >> MAPBLOCKSHIFT;
-
-  for (int16_t bx = xl; bx <= xh; bx++)
-    for (int16_t by = yl; by <= yh; by++)
-      P_BlockLinesIterator(bx,by,PIT_GetSectors);
+  P_BoxLinesIterator(PIT_GetSectors);
 
   // Add the sector of the (x,y) point to sector_list.
 
