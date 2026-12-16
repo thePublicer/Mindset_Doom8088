@@ -44,6 +44,11 @@
 
 #include <stdint.h>
 
+#if defined MINDSET
+#include <dos.h>
+#include <io.h>
+#endif
+
 #include "compiler.h"
 #include "d_player.h"
 #include "doomtype.h"
@@ -73,6 +78,10 @@ typedef struct
 // GLOBALS
 //
 
+#if !defined WAD_FILE
+#define WAD_FILE "DOOM1.WAD"
+#endif
+
 static FILE* fileWAD;
 
 static int16_t numlumps;
@@ -90,6 +99,7 @@ void __far*__far* lumpcache;
 
 #define BUFFERSIZE 512
 
+#if !defined MINDSET
 static void _ffread(void __far* ptr, uint16_t size, FILE* fp)
 {
 	uint8_t __far* dest = ptr;
@@ -109,6 +119,7 @@ static void _ffread(void __far* ptr, uint16_t size, FILE* fp)
 		_fmemcpy(dest, buffer, size);
 	}
 }
+#endif
 
 
 static boolean W_LoadWADIntoXMS(void)
@@ -148,11 +159,23 @@ static boolean W_LoadWADIntoXMS(void)
 }
 
 
+#if defined MINDSET
+// Let DOS read everything at once, directly to where it has to go
+static void W_ReadDataFromFile(void __far* dest, uint32_t src, uint16_t length)
+{
+	unsigned bytesread;
+
+	lseek(fileno(fileWAD), src, SEEK_SET);
+	if (_dos_read(fileno(fileWAD), dest, length, &bytesread) != 0 || bytesread != length)
+		I_Error("Can't read " WAD_FILE ".");
+}
+#else
 static void W_ReadDataFromFile(void __far* dest, uint32_t src, uint16_t length)
 {
 	fseek(fileWAD, src, SEEK_SET);
 	_ffread(dest, length, fileWAD);
 }
+#endif
 
 
 typedef void (*W_ReadData_f)(void __far* dest, uint32_t src, uint16_t length);
@@ -166,10 +189,6 @@ typedef struct
   int16_t  filler;        // always zero
   int32_t  infotableofs;
 } wadinfo_t;
-
-#if !defined WAD_FILE
-#define WAD_FILE "DOOM1.WAD"
-#endif
 
 void W_Init(void)
 {

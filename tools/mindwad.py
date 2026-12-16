@@ -17,6 +17,9 @@ where a byte holds two pixels, the left one in the high nibble:
    status bar and intermission) hold dither pairs instead of Doom colors.
 
 Walls, sprites and sector colors keep their Doom colors.
+
+The data of the lumps that are read while playing is at the start of the file,
+because DOS reads that faster.
 """
 import struct
 import sys
@@ -36,6 +39,10 @@ PALETTE = (
 RAW = {'HELP2': 240, 'TITLEPIC': 240, 'WIMAP0': 240, 'STBAR': 240, 'FLOOR4_8': 64}
 DIRECT = ('ST', 'M_', 'WI')  # prefixes of patches that are drawn directly
 
+MAPLUMPS = ('THINGS', 'LINEDEFS', 'SIDEDEFS', 'VERTEXES', 'SEGS', 'SSECTORS', 'NODES', 'SECTORS',
+            'REJECT', 'BLOCKMAP')
+SELDOM = ('HELP2', 'TITLEPIC', 'ENDOOM', 'PLAYPAL', 'COLORMAP', 'TEXTURE1', 'PNAMES')
+
 
 def read_wad(path):
     with open(path, 'rb') as f:
@@ -50,11 +57,22 @@ def read_wad(path):
     return lumps
 
 
+def is_seldom_read(name):
+    """Is it only read between levels, or for a menu?"""
+    return (name in MAPLUMPS or name in SELDOM or name.startswith(('DEMO', 'M_', 'WI')))
+
+
 def write_wad(path, lumps):
-    body, directory = bytearray(), bytearray()
-    for name, data in lumps:
-        directory += struct.pack('<II8s', 12 + len(body), len(data), name.encode('ascii'))
-        body += data
+    """The directory keeps the order of the lumps, but the data of the lumps
+    that are read while playing comes first. To get to a position in a file,
+    DOS follows the chain of clusters from the start."""
+    body, position = bytearray(), {}
+    for i in sorted(range(len(lumps)), key=lambda i: is_seldom_read(lumps[i][0])):
+        position[i] = 12 + len(body)
+        body += lumps[i][1]
+    directory = bytearray()
+    for i, (name, data) in enumerate(lumps):
+        directory += struct.pack('<II8s', position[i], len(data), name.encode('ascii'))
     with open(path, 'wb') as f:
         f.write(struct.pack('<4sII', b'IWAD', len(lumps), 12 + len(body)) + body + directory)
 

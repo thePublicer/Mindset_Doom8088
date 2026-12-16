@@ -187,6 +187,6 @@ playing, the game logic runs up to four times per frame to keep up, so that's sl
 
 |Effective resolution|`-timedemo`|Playing|
 |--------------------|-----------|-------|
-|30x128              |3.5        |1.8    |
-|60x128              |2.8        |1.6    |
-|120x128             |2.0        |1.3    |
+|30x128              |3.6        |2.0    |
+|60x128              |2.9        |1.8    |
+|120x128             |2.0        |1.5    |
