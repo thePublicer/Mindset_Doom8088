@@ -472,6 +472,56 @@ segment_t I_GetTextModeVideoMemorySegment(void);
 
 #if defined MINDSET
 extern uint16_t screenSegment;
+
+
+//
+// I_PrintEndoom40
+// The text is made for 80 columns, so wrap it to 40 columns.
+// The borders are left out.
+//
+static void I_PrintEndoom40(const uint8_t __far* endoom)
+{
+	char word[40];
+	uint8_t length = 0;
+	uint8_t column = 0;
+
+	for (uint8_t y = 0; y < 23; y++)
+	{
+		boolean empty = true;
+
+		for (uint8_t x = 0; x < 80; x++)
+		{
+			uint8_t c = endoom[(y * 80 + x) * 2];
+
+			if (' ' < c && c < 127)
+			{
+				empty = false;
+				if (length < sizeof(word) - 1)
+					word[length++] = c;
+			}
+			else if (length != 0)
+			{
+				word[length] = '\0';
+
+				if (column + 1 + length > 39)
+				{
+					printf("\n");
+					column = 0;
+				}
+
+				column += printf(column == 0 ? "%s" : " %s", word);
+				length = 0;
+			}
+		}
+
+		// an empty line ends a paragraph
+		if (empty && column != 0)
+		{
+			printf("\n\n");
+			column = 0;
+		}
+	}
+}
 #endif
 
 void I_Quit(void)
@@ -486,6 +536,12 @@ void I_Quit(void)
 	// The game is over, so there's room for it in the back buffer
 	uint8_t __far* endoom = D_MK_FP(screenSegment, 0);
 	W_ReadLumpByNum(lumpnum, endoom);
+
+	if (I_GetTextColumns() == 40)
+	{
+		I_PrintEndoom40(endoom);
+		exit(0);
+	}
 
 	for (uint16_t i = 0; i < 80 * 23; i++)
 	{

@@ -68,6 +68,11 @@ static void tprintf(void)
 
 	char* msg = "                          DOOM8088 System Startup                           ";
 
+#if defined MINDSET
+	if (I_GetTextColumns() == 40)
+		msg = "        DOOM8088 System Startup        ";
+#endif
+
 	for (size_t i = 0; i < strlen(msg); )
 	{
 		regs.h.ah = 9;
@@ -88,7 +93,11 @@ static void tprintf(void)
 
 int main(int argc, const char * const * argv)
 {
+#if defined MINDSET
+	I_SetScreenMode(I_GetTextMode());
+#else
 	I_SetScreenMode(3);
+#endif
 
 	tprintf();
 

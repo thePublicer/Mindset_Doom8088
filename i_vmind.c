@@ -183,6 +183,34 @@ static void I_InitScreenCopy(void)
 }
 
 
+//
+// I_GetTextMode
+// Returns the text mode that was set when the game was started.
+// The Mindset starts in 40 columns, so it can be used with a TV.
+// The first call must be before the screen mode is changed.
+//
+uint8_t I_GetTextMode(void)
+{
+	static uint8_t textmode = 0xff;
+
+	if (textmode == 0xff)
+	{
+		union REGS regs;
+		regs.h.ah = 0x0f;	// get video mode
+		int86(0x10, &regs, &regs);
+		textmode = regs.h.al <= 3 ? regs.h.al : 3;
+	}
+
+	return textmode;
+}
+
+
+uint8_t I_GetTextColumns(void)
+{
+	return I_GetTextMode() <= 1 ? 40 : 80;
+}
+
+
 void I_InitGraphicsHardwareSpecificCode(void)
 {
 	union REGS regs;
@@ -221,7 +249,7 @@ void I_WaitForScreenCopy(void)
 void I_ShutdownGraphics(void)
 {
 	I_WaitForScreenCopy();
-	I_SetScreenMode(3);
+	I_SetScreenMode(I_GetTextMode());
 }
 
 

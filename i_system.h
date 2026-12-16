@@ -49,6 +49,10 @@ void I_InitKeyboard(void);
 void I_InitGraphics(void);
 
 void I_SetScreenMode(uint16_t mode);
+#if defined MINDSET
+uint8_t I_GetTextMode(void);
+uint8_t I_GetTextColumns(void);
+#endif
 
 void I_FinishUpdate(void);
 
