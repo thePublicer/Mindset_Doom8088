@@ -71,7 +71,14 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 static uint16_t	data[146];
 static int16_t	PCFX_LengthLeft;
-static const uint16_t *PCFX_Sound = NULL;
+#if defined TANDY2000
+// used by TS_ServiceSchedule() in i_vminda.asm
+#define PCFX_STATIC
+#else
+#define PCFX_STATIC static
+#endif
+
+PCFX_STATIC const uint16_t *PCFX_Sound = NULL;
 static uint16_t	PCFX_LastSample = 0;
 
 static boolean	PCFX_Installed = false;
@@ -106,7 +113,7 @@ static void PCFX_Stop(void)
    Task Manager routine to perform the playback of a sound effect.
 ---------------------------------------------------------------------*/
 
-static void PCFX_Service(void)
+PCFX_STATIC void PCFX_Service(void)
 {
 	if (PCFX_Sound)
 	{

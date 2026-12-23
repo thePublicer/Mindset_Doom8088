@@ -469,7 +469,7 @@ void ST_Drawer(void)
 
 	if (!ST_NeedUpdate())
 		drawStatusBar = false;
-	else if (covered || !ST_RefreshFace())
+	else if (covered || !ST_RefreshParts())
 	{
 		ST_doRefresh();
 		covered = false;

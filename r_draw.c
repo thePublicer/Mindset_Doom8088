@@ -1704,9 +1704,9 @@ static fixed_t R_ScaleFromGlobalAngle(int16_t x)
 #define MAXZ        (FRACUNIT*1280)
 
 #if defined MACHINE_80186
-// No sprite of a thing reaches further than this from its center. It's three
-// times what the widest one needs, so it doesn't matter that things are rounded.
-#define MAXSPRITEEXTENT (128L * FRACUNIT)
+// In p_minda.asm. The distance of the thing from the view plane, and how far it's
+// to the right of the view direction.
+extern fixed_t sprite_tx, sprite_tz;
 
 typedef char assertFracstep[(VIEWWINDOWHEIGHT << COLEXTRABITS) == 16384 ? 1 : -1];
 
@@ -1732,6 +1732,12 @@ WALL_STATIC void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
     const fixed_t fy = thing->y;
     const fixed_t fz = thing->z;
 
+#if defined MACHINE_80186
+    // R_RenderBSPNode() in p_minda.asm has rejected the things that are out of
+    // view. So the others don't have to be loaded to find out.
+    const fixed_t tz = sprite_tz;
+    fixed_t tx = sprite_tx;
+#else
     const fixed_t tr_x = fx - viewx;
     const fixed_t tr_y = fy - viewy;
 
@@ -1752,14 +1758,9 @@ WALL_STATIC void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
     fixed_t tx = -(yc + (-xs));
 
     // too far off the side?
-#if defined MACHINE_80186
-    // The angle of view is 90 degrees, so this only leaves the sprites that are
-    // at least partially in view. Now they don't have to be loaded to find out.
-    if (D_abs(tx) > tz + MAXSPRITEEXTENT)
-        return;
-#endif
     if (D_abs(tx)>(tz<<2))
         return;
+#endif
 
     // decide which patch to use for sprite relative to player
     const spritedef_t __far*   sprdef   = &sprites[thing->sprite];

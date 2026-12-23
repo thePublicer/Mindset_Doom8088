@@ -216,8 +216,8 @@ static inline fixed_t CONSTFUNC FixedDiv(fixed_t a, fixed_t b)
 
 static fixed_t PUREFUNC P_InterceptVector3(const divline_t *v2, const divline_t *v1)
 {
-	fixed_t a = (v1->dy >> FRACBITS) * FixedShr8(v1->x - v2->x);
-	fixed_t b = (v1->dx >> FRACBITS) * FixedShr8(v2->y - v1->y);
+	fixed_t a = Mul3216(FixedShr8(v1->x - v2->x), v1->dy >> FRACBITS);
+	fixed_t b = Mul3216(FixedShr8(v2->y - v1->y), v1->dx >> FRACBITS);
 	fixed_t c = FixedMul(v2->dx, FixedShr8(v1->dy));
 	fixed_t d = FixedMul(v2->dy, FixedShr8(v1->dx));
 

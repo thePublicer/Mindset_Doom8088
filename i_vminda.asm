@@ -283,15 +283,18 @@ _DATA segment word public 'DATA'
 ifndef TANDY2000
 	extrn _fullcolormap:byte
 
+	; a_msfx.c
+	extrn _msfx_playing:byte
+else
+	; a_pcfx.c
+	extrn _PCFX_Sound:word
+endif
+
 	; a_taskmn.c
 	extrn _tasks:byte
 	extrn _taskServiceRate:word
 	extrn _taskServiceCount:word
 	extrn _OldInt8:word
-
-	; a_msfx.c
-	extrn _msfx_playing:byte
-endif
 
 	; tables.c
 	extrn _xtoviewangleTable:word
@@ -314,6 +317,11 @@ tier_lump		dw ?		; offset of the only patch in lumpcache, or for
 							; overlapping patches the hash of the texture
 tier_kind		db ?		; one of KIND_*
 				db ?
+; The patch of the last column, because the next one often needs it too. It's not
+; for overlapping patches.
+tier_first		dw ?		; its first column in the texture
+tier_width		dw ?		; number of columns, 0 if there's no patch
+tier_seg		dw ?		; segment of the patch
 tier ends
 
 midtier			tier <>
@@ -389,7 +397,9 @@ _DATA ends
 	extrn R_DrawSky_:far
 	extrn R_DrawSegTextureColumn_:far
 	extrn R_RecalcLineFlags_:far
-ifndef TANDY2000
+ifdef TANDY2000
+	extrn PCFX_Service_:far
+else
 	extrn MSFX_Service_:far
 endif
 
@@ -1053,6 +1063,16 @@ not_overlapped:
 	mov al, KIND_SIMPLE
 done:
 	mov name.tier_kind, al
+	mov name.tier_width, 0
+endm
+
+
+; C code can load lumps, and then patches may move.
+forgetpatches macro
+	xor ax, ax
+	mov midtier.tier_width, ax
+	mov toptier.tier_width, ax
+	mov bottomtier.tier_width, ax
 endm
 
 
@@ -1309,6 +1329,7 @@ ceiling_sky:
 	mov seg_dcvars+DC_X, ax
 	mov ax, offset DGROUP:seg_dcvars
 	call R_DrawSky_
+	forgetpatches
 
 ceiling_done:
 	lea ax, [di-1]
@@ -1640,25 +1661,14 @@ drawtier proc near
 tier_visible:
 	mov ax, seg_texcol
 	and ax, [bx].tier_mask
-	cmp [bx].tier_kind, KIND_PATCHES
-	je tier_patches
-	ja tier_overlapped
-	mov si, [bx].tier_lump
-
-	; ax = column of the patch, si = offset of the patch's pointer in lumpcache
-tier_patch:
-	mov es, _lumpcache+2
-	mov di, es:[si+2]
-	test di, di
-	jz tier_c					; it isn't in memory
-	; The header of its memory block is before it. If it's a PU_CACHE block,
-	; make it PU_CACHE_RECENT. See z_zone.c.
-	dec di
-	mov es, di
-	or byte ptr es:[BLOCK_TAG], 1
-	inc di
-	mov es, di					; the offset of a lump is always 0
 	mov si, ax
+	sub si, [bx].tier_first
+	cmp si, [bx].tier_width
+	jae tier_other
+	mov es, [bx].tier_seg
+
+	; si = column of the patch, es = patch
+tier_column:
 	shl si, 2
 	mov si, es:[si+PATCH_COLUMNOFS]
 	add si, 3
@@ -1672,10 +1682,8 @@ tier_draw:
 	mov byte ptr cs:[di], OPCODE_RET
 	push di
 
-	mov di, cx
-	shl di, 1
-	mov di, cs:[di+textable]
-	mov seg_entry, di
+	mov bp, cx
+	shl bp, 1
 
 	; frac = (texturemid >> COLEXTRABITS) + (yl - CENTERY) * fracstep
 	xchg ax, cx
@@ -1685,17 +1693,17 @@ tier_draw:
 	add ax, [bx].tier_base
 	xchg dx, ax
 
+	mov ax, cs:[bp+textable]	; where to start
 	mov bp, seg_dest
 	mov di, seg_colormap
 ifdef TANDY2000
-	mov ax, seg_entry
 	runtex
 else
 	xor bx, bx
 	push es
 	mov es, _screenSegment
 	pop ds
-	call word ptr ss:seg_entry
+	call ax
 
 	push ss
 	pop ds
@@ -1703,6 +1711,32 @@ endif
 	pop di
 	mov byte ptr cs:[di], OPCODE_MOV_R8
 	ret
+
+	; ax = column of the texture
+tier_other:
+	cmp [bx].tier_kind, KIND_PATCHES
+	je tier_patches
+	ja tier_overlapped
+	mov si, ax
+	mov [bx].tier_first, 0
+	mov [bx].tier_width, 0ffffh
+	mov di, [bx].tier_lump
+
+	; si = column of the patch, di = offset of the patch's pointer in lumpcache
+tier_patch:
+	mov es, _lumpcache+2
+	mov ax, es:[di+2]
+	test ax, ax
+	jz tier_c					; it isn't in memory
+	; The header of its memory block is before it. If it's a PU_CACHE block,
+	; make it PU_CACHE_RECENT. See z_zone.c.
+	dec ax
+	mov es, ax
+	or byte ptr es:[BLOCK_TAG], 1
+	inc ax
+	mov es, ax					; the offset of a lump is always 0
+	mov [bx].tier_seg, ax
+	jmp tier_column
 
 	; find the patch with this column
 tier_patches:
@@ -1721,10 +1755,13 @@ tier_next:
 	ret
 tier_found:
 	xor ch, ch
-	mov ax, si
-	mov si, es:[di+TEX_PATCHES+PATCH_NUM]
-	shl si, 2
-	add si, _lumpcache
+	mov ax, es:[di+TEX_PATCHES+PATCH_ORIGINX]
+	mov [bx].tier_first, ax
+	mov ax, es:[di+TEX_PATCHES+PATCH_WIDTH]
+	mov [bx].tier_width, ax
+	mov di, es:[di+TEX_PATCHES+PATCH_NUM]
+	shl di, 2
+	add di, _lumpcache
 	jmp tier_patch
 
 	; overlapping patches: is the column in the cache?
@@ -1777,6 +1814,7 @@ tier_c:
 	mov dx, es
 	mov bx, [bx].tier_num
 	call R_DrawSegTextureColumn_	; it takes the parameter off the stack
+	forgetpatches
 	ret
 drawtier endp
 
@@ -4194,14 +4232,19 @@ melt_end:
 	pop bx
 	ret
 I_MeltColumn_ endp
+endif
 
-else
+
 ; void __interrupt __far TS_ServiceSchedule(void)
 ; Interrupt service routine of the timer. It plays the sound effects, updates the
-; clock and calls the original one every 65536 ticks of 1193182 Hz.
+; clock and calls the original one every 65536 ticks of 1193182 Hz, or every
+; 10 ms on the Tandy 2000.
 
 EOI_80186		equ 0ff22h
 TIMERINT		equ 8
+ifdef TANDY2000
+TANDY2000_BIOS_RATE equ 11932	; see a_taskmn.c
+endif
 
 ; task_t
 TASK_SERVICE	equ 0
@@ -4216,7 +4259,11 @@ TS_ServiceSchedule_ proc far
 	mov ax, seg DGROUP
 	mov ds, ax
 
+ifdef TANDY2000
+	cmp _PCFX_Sound, 0
+else
 	cmp _msfx_playing, 0
+endif
 	jne service_sound
 service_clock:
 	mov ax, _taskServiceRate
@@ -4231,7 +4278,12 @@ service_task_done:
 	mov ax, _taskServiceRate
 service_bios:
 	add _taskServiceCount, ax
+ifdef TANDY2000
+	cmp _taskServiceCount, TANDY2000_BIOS_RATE
+	jae service_chain
+else
 	jc service_chain
+endif
 
 	push dx
 	mov dx, EOI_80186
@@ -4246,7 +4298,11 @@ service_sound:
 	pusha
 	push es
 	cld
+ifdef TANDY2000
+	call PCFX_Service_
+else
 	call MSFX_Service_
+endif
 	pop es
 	popa
 	jmp service_clock
@@ -4263,6 +4319,9 @@ service_task:
 	jmp service_task_done
 
 service_chain:
+ifdef TANDY2000
+	sub _taskServiceCount, TANDY2000_BIOS_RATE
+endif
 	; jump to OldInt8 with the registers as they were
 	mov ax, _OldInt8
 	mov cs:old_int8, ax
@@ -4274,8 +4333,6 @@ service_chain:
 
 old_int8		dw ?, ?
 TS_ServiceSchedule_ endp
-
-endif
 
 IVMINDA_TEXT ends
 	end

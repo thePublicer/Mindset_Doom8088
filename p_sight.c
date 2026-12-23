@@ -76,8 +76,8 @@ static int8_t P_DivlineSide(fixed_t x, fixed_t y, const divline_t *node)
 
 static uint16_t PUREFUNC P_InterceptVector2(const divline_t *v2, const divline_t *v1)
 {
-	fixed_t a = (v1->dy >> FRACBITS) * FixedShr8(v1->x - v2->x);
-	fixed_t b = (v1->dx >> FRACBITS) * FixedShr8(v2->y - v1->y);
+	fixed_t a = Mul3216(FixedShr8(v1->x - v2->x), v1->dy >> FRACBITS);
+	fixed_t b = Mul3216(FixedShr8(v2->y - v1->y), v1->dx >> FRACBITS);
 
 	fixed_t num = a + b;
 
@@ -163,14 +163,14 @@ boolean P_CrossSightLine(const line_t __far* line, const seg_t __far* seg)
 
     if (front->floorheight != back->floorheight)
     {
-        fixed_t slope = frac != 0 ? ((openbottom - los.sightzstart) >> FRACBITS) * FixedReciprocalSmall(frac) : INT32_MAX;
+        fixed_t slope = frac != 0 ? Mul3216(FixedReciprocalSmall(frac), (openbottom - los.sightzstart) >> FRACBITS) : INT32_MAX;
         if (slope > los.bottomslope)
             los.bottomslope = slope;
     }
 
     if (front->ceilingheight != back->ceilingheight)
     {
-        fixed_t slope = frac != 0 ? ((opentop - los.sightzstart) >> FRACBITS) * FixedReciprocalSmall(frac) : INT32_MAX;
+        fixed_t slope = frac != 0 ? Mul3216(FixedReciprocalSmall(frac), (opentop - los.sightzstart) >> FRACBITS) : INT32_MAX;
         if (slope < los.topslope)
             los.topslope = slope;
     }

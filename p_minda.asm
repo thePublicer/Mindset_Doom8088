@@ -956,11 +956,45 @@ drawsubsector endp
 ; Calls R_ProjectSprite for the things of a sector, except for most of those that
 ; it would reject because they're out of view. They're found with 16 bit numbers.
 ; Those are less than 6 units off. The high words of tz and tx are in units of 4.
+; For the others it calculates sprite_tz, the distance from the view plane, and
+; sprite_tx, how far they're to the right of the view direction.
 ;
 ; input:
 ;   es:bx = first thing
 ;
 ; Changes all registers but ds and ss.
+_DATA segment
+	public _sprite_tx
+	public _sprite_tz
+_sprite_tx		dw ?, ?
+_sprite_tz		dw ?, ?
+thing_x			dw ?, ?		; relative to the view point
+thing_y			dw ?, ?
+_DATA ends
+
+; dx:ax = FixedMulAngle(value, angle), the high word of angle is 0 or -1
+; Changes cx and si.
+mulangle macro value, angle
+	local positive, angle_positive
+	mov ax, value
+	mul angle
+	mov cx, dx
+	mov ax, value+2
+	mov si, ax
+	mul angle
+	add ax, cx
+	adc dx, 0
+	test si, si
+	jns positive
+	sub dx, angle
+positive:
+	cmp angle+2, 0
+	je angle_positive
+	sub ax, value
+	sbb dx, si
+angle_positive:
+endm
+
 addthings proc near
 	mov di, es:[bx+MOBJ_X+2]
 	sub di, _viewx+2
@@ -997,6 +1031,80 @@ thing_positive:
 	cmp di, cx
 	jge thing_next
 
+	; now with all the bits
+	mov ax, es:[bx+MOBJ_X]
+	mov dx, es:[bx+MOBJ_X+2]
+	sub ax, _viewx
+	sbb dx, _viewx+2
+	mov thing_x, ax
+	mov thing_x+2, dx
+	mov ax, es:[bx+MOBJ_Y]
+	mov dx, es:[bx+MOBJ_Y+2]
+	sub ax, _viewy
+	sbb dx, _viewy+2
+	mov thing_y, ax
+	mov thing_y+2, dx
+
+	mulangle thing_x, _viewcos
+	mov di, ax
+	mov bp, dx
+	mulangle thing_y, _viewsin
+	add ax, di
+	adc dx, bp
+	cmp dx, 4					; too near?
+	jl thing_reject
+	cmp dx, 1280				; too far?
+	jl thing_tz_ok
+	jg thing_reject
+	test ax, ax
+	jz thing_tz_ok
+thing_reject:
+	jmp thing_next
+thing_tz_ok:
+	mov _sprite_tz, ax
+	mov _sprite_tz+2, dx
+
+	mulangle thing_y, _viewcos
+	mov di, ax
+	mov bp, dx
+	mulangle thing_x, _viewsin
+	sub ax, di
+	sbb dx, bp
+	mov _sprite_tx, ax
+	mov _sprite_tx+2, dx
+	test dx, dx
+	jns thing_tx_positive
+	neg dx
+	neg ax
+	sbb dx, 0
+thing_tx_positive:
+
+	; The angle of view is 90 degrees, so |tx| <= tz + 128 only leaves the
+	; sprites that are at least partially in view. No sprite reaches further than
+	; 128 from the center of its thing. That's three times what the widest one
+	; needs, so it doesn't matter that things are rounded.
+	; Also, |tx| <= tz * 4.
+	mov di, _sprite_tz
+	mov cx, _sprite_tz+2
+	add cx, 128
+	cmp dx, cx
+	jg thing_reject
+	jl thing_not_wide
+	cmp ax, di
+	ja thing_reject
+thing_not_wide:
+	sub cx, 128
+	shl di, 1
+	rcl cx, 1
+	shl di, 1
+	rcl cx, 1
+	cmp dx, cx
+	jg thing_reject
+	jl thing_visible
+	cmp ax, di
+	ja thing_reject
+thing_visible:
+
 	push es
 	push bx
 	mov ax, bx
@@ -1010,7 +1118,9 @@ thing_next:
 	les bx, es:[bx+MOBJ_SNEXT]
 	mov ax, es
 	or ax, bx
-	jnz addthings
+	jz things_done
+	jmp addthings
+things_done:
 	ret
 addthings endp
 

@@ -377,6 +377,9 @@ static void P_SlideMove(mobj_t __far* mo)
 }
 
 
+#if defined MACHINE_80186
+#define FixedMul32OrigFriction(a) FixedMul3216(a, ORIG_FRICTION)
+#else
 static fixed_t FixedMul32OrigFriction(fixed_t a)
 {
 	uint16_t alw = a;
@@ -386,6 +389,7 @@ static fixed_t FixedMul32OrigFriction(fixed_t a)
 	 int32_t hl = ( int32_t) ahw * ORIG_FRICTION;
 	return (ll >> FRACBITS) + hl;
 }
+#endif
 
 
 //

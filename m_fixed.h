@@ -96,6 +96,32 @@ fixed_t FixedShr12(fixed_t v);
 
 
 /*
+ * a * b, without calling Watcom's function for two 32-bit numbers
+ */
+
+#if defined MACHINE_80186
+int32_t Mul3216(int32_t a, int16_t b);
+#pragma aux Mul3216 =	\
+	".186"				\
+	"mov cx, ax"		\
+	"xchg ax, dx"		\
+	"mul bx"			\
+	"xchg ax, cx"		\
+	"mov si, ax"		\
+	"mul bx"			\
+	"add dx, cx"		\
+	"sar bx, 15"		\
+	"and bx, si"		\
+	"sub dx, bx"		\
+	parm [dx ax] [bx]	\
+	value [dx ax]		\
+	modify exact [ax bx cx dx si]
+#else
+#define Mul3216(a, b)	((int32_t)(a) * (int16_t)(b))
+#endif
+
+
+/*
  * Fixed Point Multiplication
  */
 

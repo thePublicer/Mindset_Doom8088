@@ -54,10 +54,10 @@ static boolean P_Move(mobj_t __far* actor)
     I_Error ("P_Move: Weird actor->movedir!");
 #endif
 
-  int32_t speed = mobjinfo[actor->type].speed;
+  int16_t speed = mobjinfo[actor->type].speed;
 
-  fixed_t tryx = actor->x + speed * xspeed[actor->movedir];
-  fixed_t tryy = actor->y + speed * yspeed[actor->movedir];
+  fixed_t tryx = actor->x + Mul3216(xspeed[actor->movedir], speed);
+  fixed_t tryy = actor->y + Mul3216(yspeed[actor->movedir], speed);
 
   boolean try_ok = P_TryMove(actor, tryx, tryy);
 

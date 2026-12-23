@@ -82,14 +82,11 @@ typedef struct
 
 #define TIMER0_COUNT			0xff50
 #define TIMER0_MAXCOUNT_A		0xff52
-
-#define EOI_80186				0xff22
-#define EndOfInterrupt()		outpw(EOI_80186, TIMERINT)
 #else
 #define EndOfInterrupt()		outp(0x20, 0x20)
 #endif
 
-#if defined MINDSET
+#if defined MACHINE_80186
 // used by TS_ServiceSchedule(), which is in i_vminda.asm
 #define TASK_STATIC
 #else
@@ -171,7 +168,7 @@ static void TS_SetClockSpeed(int32_t speed)
    Interrupt service routine
 ---------------------------------------------------------------------*/
 
-#if defined MINDSET
+#if defined MACHINE_80186
 // Task 0 is the game's clock. Task 1 is the sound effects, which have the rate
 // of the timer. Most of the time there's little to do, so then it only saves
 // the registers that it needs.
@@ -195,15 +192,9 @@ static void __interrupt __far TS_ServiceSchedule (void)
 	}
 
 	taskServiceCount += taskServiceRate;
-#if defined TANDY2000
-	if (taskServiceCount >= TANDY2000_BIOS_RATE)
-	{
-		taskServiceCount -= TANDY2000_BIOS_RATE;
-#else
 	if (taskServiceCount > 0xffffL)
 	{
 		taskServiceCount &= 0xffff;
-#endif
 		_chain_intr(OldInt8);
 	} else {
 		EndOfInterrupt();

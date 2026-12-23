@@ -699,25 +699,70 @@ boolean ST_NeedUpdate(void)
 
 
 #if defined MACHINE_80186
-// The face changes the most often. If it's the only thing that has changed,
-// this draws just the face and the background behind it.
+// Most of the time only the face or a few numbers have changed. Then this draws
+// just those and the background behind them. The parts are as high as the status
+// bar, and their left and right sides are multiples of 4 pixels.
 // Returns false if everything has to be drawn.
-boolean ST_RefreshFace(void)
+boolean ST_RefreshParts(void)
 {
-	const int16_t oldinum = w_faces.oldinum;
-
-	if (oldinum == -1 || oldinum == *w_faces.inum)
+	// Has everything been drawn once?
+	if (w_faces.oldinum == -1)
 		return false;
 
-	w_faces.oldinum = *w_faces.inum;
-	boolean others = ST_NeedUpdate();
-	w_faces.oldinum = oldinum;
+	// These seldom change
+	for (int8_t i = 0; i < NUMAMMO; i++)
+		if (w_maxammo[i].oldnum != *w_maxammo[i].num)
+			return false;
 
-	// No face is wider than this, and nothing else is in this part
-	if (others || !V_DrawRawPart(statusbarnum, ST_Y, ST_FACESX, 32))
-		return false;
+	for (int8_t i = 0; i < 6; i++)
+		if (w_arms[i].oldinum != *w_arms[i].inum)
+			return false;
 
-	STlib_updateMultIcon(&w_faces);
+	for (int8_t i = 0; i < 3; i++)
+		if (w_keyboxes[i].oldinum != *w_keyboxes[i].inum)
+			return false;
+
+	if (w_faces.oldinum != *w_faces.inum)
+	{
+		// No face is wider than this
+		if (!V_DrawRawPart(statusbarnum, ST_Y, ST_FACESX, 32))
+			return false;
+		STlib_updateMultIcon(&w_faces);
+	}
+
+	// A tall digit is 10 pixels wide, a short one 4
+	if (w_ready.oldnum != *w_ready.num)
+	{
+		if (!V_DrawRawPart(statusbarnum, ST_Y, ST_AMMOX - 32, 32))
+			return false;
+		STlib_drawNum(&w_ready);
+	}
+
+	if (st_health.oldnum != *st_health.num)
+	{
+		if (!V_DrawRawPart(statusbarnum, ST_Y, ST_HEALTHX + 2 - 32, 32))
+			return false;
+		STlib_drawNum(&st_health);
+	}
+
+	if (st_armor.oldnum != *st_armor.num)
+	{
+		if (!V_DrawRawPart(statusbarnum, ST_Y, ST_ARMORX + 2 - 32, 32))
+			return false;
+		STlib_drawNum(&st_armor);
+	}
+
+	for (int8_t i = 0; i < NUMAMMO; i++)
+	{
+		if (w_ammo[i].oldnum != *w_ammo[i].num)
+		{
+			if (!V_DrawRawPart(statusbarnum, ST_Y, ST_AMMO0X - 12, 12))
+				return false;
+			for (i = 0; i < NUMAMMO; i++)
+				STlib_drawNum(&w_ammo[i]);
+		}
+	}
+
 	return true;
 }
 #endif
