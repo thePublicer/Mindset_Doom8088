@@ -61,7 +61,7 @@ void ST_doRefresh(void);
 
 boolean ST_NeedUpdate(void);
 
-#if defined TANDY2000
+#if defined MACHINE_80186
 boolean ST_RefreshFace(void);
 #endif
 

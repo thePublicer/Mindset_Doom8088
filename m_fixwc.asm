@@ -225,6 +225,14 @@ FixedReciprocalBig_ proc far
 
 	mov si, bx				; divisor now in
 	mov di, cx				;  di:si and cx:bx
+	test ch, ch
+	jz shift_loop
+	mov dl, dh				; at least 8 bits, so do those at once
+	xor dh, dh
+	mov bl, bh
+	mov bh, cl
+	mov cl, ch
+	xor ch, ch
 shift_loop:
 	shr dx, 1				; shift both dividend = FFFFFFFFh
 	shr cx, 1				;  and divisor

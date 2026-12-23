@@ -39,6 +39,7 @@
 #define PU_LEVEL		2	// static until level exited
 #define PU_LEVSPEC		3	// a special thinker in a level
 #define PU_CACHE		4
+#define PU_CACHE_RECENT	5	// used since the last time Z_TryMalloc came by, only for MACHINE_80186
 
 #define PU_PURGELEVEL PU_CACHE
 
@@ -478,7 +479,11 @@ void Z_ChangeTagToStatic(const void __far* ptr)
 
 void Z_ChangeTagToCache(const void __far* ptr)
 {
+#if defined MACHINE_80186
+	Z_ChangeTag(ptr, PU_CACHE_RECENT);	// drawtier in i_vminda.asm does this too
+#else
 	Z_ChangeTag(ptr, PU_CACHE);
+#endif
 }
 
 
@@ -614,11 +619,24 @@ static void __far* Z_TryMalloc(uint16_t size, int8_t tag, void __far*__far* user
 
     memblock_t __far* rover   = base;
     segment_t   start_segment = base->prev;
+#if defined MACHINE_80186
+    boolean     skipped = false;
+#endif
 
     do
     {
         if (pointerToSegment(rover) == start_segment)
         {
+#if defined MACHINE_80186
+            // try again, without sparing what was used recently
+            if (skipped)
+            {
+                skipped = false;
+                base = rover = segmentToPointer(rover->next);
+                continue;
+            }
+#endif
+
             // scanned all the way around the list
             return NULL;
         }
@@ -631,6 +649,15 @@ static void __far* Z_TryMalloc(uint16_t size, int8_t tag, void __far*__far* user
                 //  so move base past it
                 base = rover = segmentToPointer(rover->next);
             }
+#if defined MACHINE_80186
+            else if (rover->tag == PU_CACHE_RECENT)
+            {
+                // Reading it again takes long, so give it a second chance
+                rover->tag = PU_CACHE;
+                skipped = true;
+                base = rover = segmentToPointer(rover->next);
+            }
+#endif
             else
             {
                 // free the rover block (adding the size to base)

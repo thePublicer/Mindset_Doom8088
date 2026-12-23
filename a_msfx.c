@@ -92,6 +92,7 @@ typedef struct
 
 static uint16_t	__far data[MSFX_VOICES][MAX_LENGTH];
 static voice_t	voices[MSFX_VOICES];
+volatile boolean	msfx_playing;	// is there something to do for MSFX_Service()?
 
 static cspregisters_t registers;
 
@@ -138,11 +139,13 @@ static void MSFX_SetRegisters(uint16_t update)
    Function: MSFX_Service
 
    Task Manager routine to perform the playback of the sound effects.
+   TS_ServiceSchedule() in i_vminda.asm only calls it if there are any.
 ---------------------------------------------------------------------*/
 
-static void MSFX_Service(void)
+void MSFX_Service(void)
 {
 	uint16_t update = 0;
+	boolean busy = false;
 
 	for (uint8_t i = 0; i < MSFX_VOICES; i++)
 	{
@@ -158,6 +161,7 @@ static void MSFX_Service(void)
 				value = *voice->sound++;
 				voice->lengthLeft--;
 			}
+			busy = true;
 		}
 
 		if (value != voice->lastSample)
@@ -180,6 +184,8 @@ static void MSFX_Service(void)
 			}
 		}
 	}
+
+	msfx_playing = busy;
 
 	if (update)
 		MSFX_SetRegisters(update);
@@ -226,6 +232,7 @@ void MSFX_Play(int16_t lumpnum, int16_t voicenum, int16_t volume)
 	voice->lastSample = 0;
 	voice->volume     = volume * 2;
 	voice->sound      = data[voicenum];
+	msfx_playing      = true;
 
 	_enable();
 }
@@ -265,6 +272,7 @@ void MSFX_Shutdown(void)
 	if (MSFX_Installed)
 	{
 		TS_Terminate(MSFX_PRIORITY);
+		msfx_playing = false;
 
 		memset(&registers, 0, sizeof(registers));
 		registers.sinemask[0] = 0xff;

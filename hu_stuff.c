@@ -188,7 +188,7 @@ static int16_t HUlib_drawTextLine(hu_textline_t* textline)
 }
 
 
-#if defined TANDY2000
+#if defined MACHINE_80186
 static boolean message_changed;
 
 static int16_t HU_DrawMessage(void)
@@ -216,7 +216,7 @@ void HU_Drawer(void)
 
     if (message_on)
     {
-#if defined TANDY2000
+#if defined MACHINE_80186
         // The dots of the letters depend on the gamma correction
         static uint16_t message_gamma;
         if (message_gamma != _g_gamma)
@@ -269,7 +269,7 @@ void HU_Ticker(void)
 
 			// clear the message to avoid posting multiple times
 			plr->message = NULL;
-#if defined TANDY2000
+#if defined MACHINE_80186
 			message_changed = true;
 #endif
 			// note a message is displayed

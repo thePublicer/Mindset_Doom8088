@@ -118,8 +118,19 @@ void V_DrawPost2(uint8_t __far* dest, const byte __far* source, uint16_t masks, 
 	parm [es di] [dx si] [bx] [cx] [ax]	\
 	modify [ax cx si di]
 
+void V_DrawOverlay(uint16_t dest, uint16_t bits, uint16_t words);
+#pragma aux V_DrawOverlay	\
+	parm [di] [si] [ax]		\
+	modify [ax bx cx dx si di]
 
-// The screen is [SCREENPITCH * SCREENHEIGHT];
+
+// The screen is [SCREENPITCH * SCREENHEIGHT], followed by the message of
+// V_DrawMessage(), twice.
+#define MESSAGEROWS		8
+#define MESSAGEOFFSET	(SCREENPITCH * SCREENHEIGHT)
+#define MESSAGESIZE		(MESSAGEROWS * SCREENPITCH)
+#define BACKBUFFERSIZE	(MESSAGEOFFSET + 2 * MESSAGESIZE)
+
 static uint8_t __far* _s_screen;
 
 
@@ -227,7 +238,7 @@ void I_InitGraphicsHardwareSpecificCode(void)
 	I_ReloadPalette();
 	I_UploadNewPalette(0);
 
-	_s_screen = Z_MallocStatic(SCREENPITCH * SCREENHEIGHT);
+	_s_screen = Z_MallocStatic(BACKBUFFERSIZE);
 	screenSegment = D_FP_SEG(_s_screen) + (D_FP_OFF(_s_screen) >> 4);
 	_s_screen = D_MK_FP(screenSegment, 0);
 	_fmemset(_s_screen, 0, SCREENPITCH * SCREENHEIGHT);
@@ -289,71 +300,8 @@ void I_FinishUpdate(void)
 }
 
 
-// R_DrawColumnSprite, R_DrawColumnWall and R_DrawColumnFlat are in i_vminda.asm
-
-
-#define FUZZOFF 120 /* SCREENPITCH, as an int8_t */
-#define FUZZTABLE 50
-
-static const int8_t fuzzoffset[FUZZTABLE] =
-{
-	FUZZOFF,-FUZZOFF,FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,
-	FUZZOFF,FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,
-	FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,-FUZZOFF,-FUZZOFF,-FUZZOFF,
-	FUZZOFF,-FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,
-	FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,-FUZZOFF,FUZZOFF,
-	FUZZOFF,-FUZZOFF,-FUZZOFF,-FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,
-	FUZZOFF,FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,FUZZOFF
-};
-
-//
-// Framebuffer postprocessing.
-// Creates a fuzzy image by copying pixels
-//  from adjacent ones above and below.
-// Used with an all black colormap, this
-//  could create the SHADOW effect,
-//  i.e. spectres and invisible players.
-//
-void R_DrawFuzzColumn(const draw_column_vars_t *dcvars)
-{
-	int16_t dc_yl = dcvars->yl;
-	int16_t dc_yh = dcvars->yh;
-
-	// Adjust borders. Low...
-	if (dc_yl <= 0)
-		dc_yl = 1;
-
-	// .. and high.
-	if (dc_yh >= VIEWWINDOWHEIGHT - 1)
-		dc_yh = VIEWWINDOWHEIGHT - 2;
-
-	int16_t count = (dc_yh - dc_yl) + 1;
-
-	// Zero length, column does not exceed a pixel.
-	if (count <= 0)
-		return;
-
-	// The colors come from the row above or below, so swap them
-	const uint8_t* colormap = &fullcolormap[FUZZ_COLORMAP + 256];
-
-	uint8_t __far* dest = _s_screen + (dc_yl * SCREENPITCH) + (dcvars->x * COLUMNBYTES);
-
-	static int16_t fuzzpos = 0;
-
-	do
-	{
-		uint8_t color = colormap[dest[fuzzoffset[fuzzpos]]];
-		for (uint8_t i = 0; i < COLUMNBYTES; i++)
-			dest[i] = color;
-
-		dest += SCREENPITCH;
-
-		fuzzpos++;
-		if (fuzzpos >= FUZZTABLE)
-			fuzzpos = 0;
-
-	} while(--count);
-}
+// R_DrawColumnSprite, R_DrawColumnWall, R_DrawColumnFlat and R_DrawFuzzColumn
+// are in i_vminda.asm
 
 
 //
@@ -490,12 +438,78 @@ void V_DrawRaw(int16_t num, uint16_t offset)
 }
 
 
+//
+// Draws a part of a lump that is as wide as the screen. x and width are in
+// pixels and must be even. Returns false if there isn't enough memory for it.
+//
+boolean V_DrawRawPart(int16_t num, int16_t y, int16_t x, int16_t width)
+{
+	const uint8_t __far* lump = W_TryGetLumpByNum(num);
+	if (lump == NULL)
+		return false;
+
+	const uint8_t __far* source = lump + x / 2;
+	uint8_t __far* dest = &_s_screen[y * SCREENPITCH + x / 2];
+
+	for (uint16_t i = W_LumpLength(num) / SCREENPITCH; i > 0; i--)
+	{
+		_fmemcpy(dest, source, width / 2);
+		source += SCREENPITCH;
+		dest   += SCREENPITCH;
+	}
+
+	Z_ChangeTagToCache(lump);
+	return true;
+}
+
+
 void ST_Drawer(void)
 {
-	if (ST_NeedUpdate())
-		ST_doRefresh();
-	else
+	static boolean covered;
+
+	if (!ST_NeedUpdate())
 		drawStatusBar = false;
+	else if (covered || !ST_RefreshFace())
+	{
+		ST_doRefresh();
+		covered = false;
+	}
+
+	// A menu may be drawn over the status bar
+	if (_g_menuactive)
+		covered = true;
+}
+
+
+//
+// V_DrawMessage
+// Drawing a message takes a patch per letter. So when it changes, it's drawn
+// behind the screen, on black and on white. Together they tell which pixels to
+// change, and to what color.
+//
+void V_DrawMessage(int16_t (*drawtext)(void), boolean changed)
+{
+	static uint16_t words;
+
+	if (changed)
+	{
+		uint8_t __far* screen = _s_screen;
+
+		_s_screen = screen + MESSAGEOFFSET;
+		_fmemset(_s_screen, 0x00, MESSAGESIZE);
+		drawtext();
+
+		_s_screen += MESSAGESIZE;
+		_fmemset(_s_screen, 0xff, MESSAGESIZE);
+		int16_t width = drawtext();
+
+		_s_screen = screen;
+		if (width > SCREENWIDTH)
+			width = SCREENWIDTH;
+		words = (width + 3) / 4;
+	}
+
+	V_DrawOverlay(0, MESSAGEOFFSET, words);
 }
 
 

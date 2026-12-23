@@ -46,7 +46,7 @@ COLORMAP_ODD	equ 768
 COLORMAPS_SIZE	equ 17 * 1536
 else
 SCREENPITCH		equ 120		; bytes per row of the back buffer
-VRAMPITCH		equ 160		; bytes per row of the frame buffer
+FUZZ_COLORMAP	equ 17 * 512	; see r_main.h
 endif
 VIEWHEIGHT		equ 128
 CENTERY			equ VIEWHEIGHT / 2
@@ -103,9 +103,13 @@ PATCH_COLUMNOFS	equ 8
 ; seg_t
 SEG_X1			equ 0
 SEG_Y1			equ 2
+SEG_V2_X		equ 4
+SEG_V2_Y		equ 6
 SEG_OFFSET		equ 8
 SEG_ANGLE		equ 10
 SEG_SIDENUM		equ 12
+SEG_LINENUM		equ 14
+SEG_BACKSECTORNUM equ 17
 
 ; side_t
 SIDE_XOFFSET	equ 4
@@ -117,11 +121,14 @@ SIDE_SIZE		equ 14
 
 ; line_t
 LINE_FLAGS		equ 26
+LINE_R_VALIDCOUNT equ 30
 LINE_R_FLAGS	equ 32
+LINE_SIZE		equ 36
 
 ML_DONTPEGTOP	equ 8
 ML_DONTPEGBOTTOM equ 16
 ML_MAPPED_HIGH	equ 1		; high byte of ML_MAPPED
+RF_IGNORE		equ 8
 RF_CLOSED		equ 16
 
 ; sector_t
@@ -130,8 +137,14 @@ SECTOR_CEILING	equ 4
 SECTOR_FLOORPIC	equ 44
 SECTOR_CEILINGPIC equ 46
 SECTOR_LIGHT	equ 48
+SECTOR_SIZE		equ 58
+
+NO_INDEX8		equ 0ffh
 
 SKYFLATNUM		equ -2
+
+; memblock_t
+BLOCK_TAG		equ 4
 
 ; drawseg_t
 DS_CURLINE		equ 0
@@ -225,6 +238,8 @@ _DATA segment word public 'DATA'
 	extrn _linedef:word
 	extrn _frontsector:word
 	extrn _backsector:word
+	extrn _viewx:word
+	extrn _viewy:word
 	extrn _viewz:word
 	extrn _viewangle16:word
 	extrn _rw_angle1:word
@@ -235,19 +250,37 @@ _DATA segment word public 'DATA'
 	extrn _negonearray:word
 	extrn _textureheight:word
 	extrn _texturetranslation:word
+	extrn _tantoangleTable:word
+	extrn _viewangletoxTable:byte
 
 	; p_setup.c
 	extrn __g_sides:word
+	extrn __g_lines:word
+	extrn __g_sectors:word
 
-ifdef TANDY2000
+	; g_game.c
+	extrn __g_gametic:word
+
 	extrn _spryscale:word
 	extrn _sprtopscreen:word
 	extrn _mfloorclip:word
 	extrn _mceilingclip:word
+ifndef TANDY2000
+	extrn _fullcolormap:byte
+
+	; a_taskmn.c
+	extrn _tasks:byte
+	extrn _taskServiceRate:word
+	extrn _taskServiceCount:word
+	extrn _OldInt8:word
+
+	; a_msfx.c
+	extrn _msfx_playing:byte
 endif
 
 	; tables.c
 	extrn _xtoviewangleTable:word
+	extrn _finesineTable_part_1:word
 
 	; w_wad.c
 	extrn _lumpcache:word
@@ -329,14 +362,18 @@ seg_dcvars		dw 9 dup (?)	; draw_column_vars_t for the C functions
 _DATA ends
 
 	extrn R_LoadColorMap_:far
-	extrn R_PointToDist_:far
-	extrn R_ScaleFromGlobalAngle_:far
+	extrn R_ScaleFromGlobalAngleC_:far
 	extrn R_GetTexture_:far
 	extrn finesineapprox_:far
 	extrn finecosineapprox_:far
 	extrn FixedMul_:far
 	extrn R_DrawSky_:far
 	extrn R_DrawSegTextureColumn_:far
+	extrn R_RecalcLineFlags_:far
+	extrn R_ClipWallSegment_:far
+ifndef TANDY2000
+	extrn MSFX_Service_:far
+endif
 
 IVMINDA_TEXT segment word public 'CODE'
 	assume cs:IVMINDA_TEXT, ds:DGROUP, ss:DGROUP
@@ -1499,6 +1536,12 @@ tier_patch:
 	mov di, es:[si+2]
 	test di, di
 	jz tier_c					; it isn't in memory
+	; The header of its memory block is before it. If it's a PU_CACHE block,
+	; make it PU_CACHE_RECENT. See z_zone.c.
+	dec di
+	mov es, di
+	or byte ptr es:[BLOCK_TAG], 1
+	inc di
 	mov es, di					; the offset of a lump is always 0
 	mov si, ax
 	shl si, 2
@@ -1738,7 +1781,7 @@ wall_angle_ok:
 	and cl, RF_CLOSED
 	mov wall_closed, cl
 
-	call R_PointToDist_
+	call far ptr R_PointToDist_
 	mov wall_dist, ax
 	mov ax, wall_angle
 	call finecosineapprox_
@@ -1758,7 +1801,7 @@ wall_openings_ok:
 
 	; calculate scale at both ends and step
 	mov ax, wall_start
-	call R_ScaleFromGlobalAngle_
+	call far ptr R_ScaleFromGlobalAngle_
 	mov di, _ds_p
 	mov _rw_scale, ax
 	mov _rw_scale+2, dx
@@ -1770,7 +1813,7 @@ wall_openings_ok:
 	jz wall_one_column
 	mov ax, _rw_stopx
 	dec ax
-	call R_ScaleFromGlobalAngle_
+	call far ptr R_ScaleFromGlobalAngle_
 	mov [di+DS_SCALE2], ax
 	mov [di+DS_SCALE2+2], dx
 
@@ -2308,6 +2351,712 @@ modheight_ok:
 modheight endp
 
 
+CLIPANGLE		equ 2008h		; xtoviewangleTable[0]
+ANG90			equ 4000h
+ANG180			equ 8000h
+ANG270			equ 0c000h
+
+if VIEWWINDOWWIDTH eq 120
+VIEWANGLETOXMAX	equ 1034		; see r_draw.c
+elseif VIEWWINDOWWIDTH eq 60
+VIEWANGLETOXMAX	equ 1046
+else
+VIEWANGLETOXMAX	equ 1068
+endif
+
+; ax = tantoangle16(ax * 2048 / dx), ax <= dx and dx != 0
+; Changes bx and dx.
+slopeangle macro
+	mov bx, dx
+	mov dx, 2048
+	mul dx
+	div bx
+	shl ax, 2
+	mov bx, ax
+	mov ax, [bx+_tantoangleTable+2]
+endm
+
+
+; angle16_t R_PointToAngle16(int16_t x, int16_t y)
+; The angle of a point, seen from viewx and viewy.
+;
+; input:
+;   ax = x
+;   dx = y
+;
+; output:
+;   ax = angle
+;
+; Changes bx and dx.
+
+	public R_PointToAngle16_
+R_PointToAngle16_ proc far
+	sub ax, _viewx+2
+	sub dx, _viewy+2
+	call pointtoangle
+	ret
+R_PointToAngle16_ endp
+
+
+; The same, but ax and dx are relative to the view point.
+pointtoangle proc near
+	test ax, ax
+	js angle_left
+	test dx, dx
+	js angle_right_below
+
+	cmp ax, dx
+	jle angle_octant_1
+	xchg ax, dx					; 0 <= y < x
+	slopeangle
+	ret
+angle_octant_1:
+	test dx, dx
+	jz angle_zero				; x = y = 0
+	slopeangle
+	neg ax
+	add ax, ANG90 - 1
+angle_zero:
+	ret
+
+angle_right_below:
+	neg dx
+	cmp ax, dx
+	jle angle_octant_7
+	xchg ax, dx
+	slopeangle
+	neg ax
+	ret
+angle_octant_7:
+	slopeangle
+	add ax, ANG270
+	ret
+
+angle_left:
+	neg ax
+	test dx, dx
+	js angle_left_below
+	cmp ax, dx
+	jle angle_octant_2
+	xchg ax, dx
+	slopeangle
+	neg ax
+	add ax, ANG180 - 1
+	ret
+angle_octant_2:
+	slopeangle
+	add ax, ANG90
+	ret
+
+angle_left_below:
+	neg dx
+	cmp ax, dx
+	jle angle_octant_5
+	xchg ax, dx
+	slopeangle
+	add ax, ANG180
+	ret
+angle_octant_5:
+	slopeangle
+	neg ax
+	add ax, ANG270 - 1
+	ret
+pointtoangle endp
+
+
+; Turns an angle between -CLIPANGLE and CLIPANGLE into a column.
+;
+; input:
+;   bx = angle
+;
+; output:
+;   ax = column
+;
+; Changes bx.
+angletox macro
+	local tox_done
+	add bx, ANG90
+	shr bx, 3
+	mov ax, VIEWWINDOWWIDTH
+	cmp bx, VIEWANGLETOXMAX
+	jb tox_done
+	xor ax, ax
+	cmp bx, 3073
+	jae tox_done
+	mov al, [bx+_viewangletoxTable-VIEWANGLETOXMAX]
+tox_done:
+endm
+
+
+; static void R_AddLine(const seg_t __far* line)
+; Clips the given segment and adds any visible pieces to the line list.
+; It does the same as the C version in r_draw.c, but it skips most of the lines
+; whose back side is visible without calculating their angles. Close to the line
+; that may be wrong, so the check with the rounded angles is still needed.
+;
+; input:
+;   dx:ax = line
+
+_DATA segment
+back_product	dd ?
+_DATA ends
+
+	public R_AddLine_
+R_AddLine_ proc far
+	push bx
+	push cx
+	push si
+	push di
+	push bp
+	push es
+
+	mov si, ax
+	mov es, dx
+
+	mov cx, es:[si+SEG_X1]		; cx, bx = first vertex
+	mov bx, es:[si+SEG_Y1]
+	mov bp, es:[si+SEG_V2_X]	; bp, di = second vertex
+	mov di, es:[si+SEG_V2_Y]
+	mov ax, _viewx+2
+	sub cx, ax
+	sub bp, ax
+	mov ax, _viewy+2
+	sub bx, ax
+	sub di, ax
+
+	; is x1 * y2 - y1 * x2 < FRACUNIT ?
+	mov ax, bx
+	imul bp
+	mov word ptr back_product, ax
+	mov word ptr back_product+2, dx
+	mov ax, cx
+	imul di
+	sub ax, word ptr back_product
+	sbb dx, word ptr back_product+2
+	dec dx
+	js addline_front
+	jmp addline_end
+
+addline_front:
+	mov ax, cx
+	mov dx, bx
+	call pointtoangle
+	mov cx, ax					; cx = angle1
+	mov ax, bp
+	mov dx, di
+	call pointtoangle			; ax = angle2
+
+	mov bx, cx
+	sub bx, ax					; bx = span
+	js addline_end				; the back side
+	mov _rw_angle1, cx
+	sub cx, _viewangle16
+	sub ax, _viewangle16
+
+	; clip to the edges of the view
+	mov dx, cx
+	add dx, CLIPANGLE
+	sub dx, 2 * CLIPANGLE
+	jbe angle1_ok
+	cmp dx, bx
+	jae addline_end				; totally off the left edge
+	mov cx, CLIPANGLE
+angle1_ok:
+	mov dx, CLIPANGLE
+	sub dx, ax
+	sub dx, 2 * CLIPANGLE
+	jbe angle2_ok
+	cmp dx, bx
+	jae addline_end				; totally off the right edge
+	mov ax, -CLIPANGLE
+angle2_ok:
+
+	xchg bx, ax
+	angletox
+	mov di, ax					; di = x2
+	mov bx, cx
+	angletox					; ax = x1
+	cmp ax, di
+	jae addline_end				; does not cross a pixel
+
+	mov _curline, si
+	mov _curline+2, es
+	mov cx, ax					; cx = x1
+
+	xor ax, ax
+	xor dx, dx
+	mov bl, es:[si+SEG_BACKSECTORNUM]
+	cmp bl, NO_INDEX8
+	je no_backsector
+	mov al, bl
+	imul ax, ax, SECTOR_SIZE
+	add ax, __g_sectors
+	mov dx, __g_sectors+2
+no_backsector:
+	mov _backsector, ax
+	mov _backsector+2, dx
+
+	imul bx, es:[si+SEG_LINENUM], LINE_SIZE
+	add bx, __g_lines
+	mov es, __g_lines+2
+	mov _linedef, bx
+	mov _linedef+2, es
+	mov ax, es:[bx+LINE_R_VALIDCOUNT]
+	cmp ax, word ptr __g_gametic
+	je lineflags_ok
+	call R_RecalcLineFlags_
+	les bx, dword ptr _linedef
+lineflags_ok:
+	mov bx, es:[bx+LINE_R_FLAGS]
+	test bx, RF_IGNORE
+	jnz addline_end
+	and bx, RF_CLOSED
+	mov ax, cx
+	mov dx, di
+	call R_ClipWallSegment_
+
+addline_end:
+	pop es
+	pop bp
+	pop di
+	pop si
+	pop cx
+	pop bx
+	ret
+R_AddLine_ endp
+
+
+; static boolean R_CheckBBox(const int16_t __far* bspcoord)
+; Checks if some part of the box might be visible.
+; It does the same as the C version in r_draw.c.
+;
+; input:
+;   dx:ax = bspcoord
+;
+; output:
+;   al = 1 if it might be visible, 0 if not
+
+BOXTOP			equ 0			; offsets in the box
+BOXBOTTOM		equ 2
+BOXLEFT			equ 4
+BOXRIGHT		equ 6
+
+	even
+; the corners that define the edges, seen from each of the 9 areas
+boxcorners label byte
+	db BOXRIGHT, BOXTOP,    BOXLEFT,  BOXBOTTOM
+	db BOXRIGHT, BOXTOP,    BOXLEFT,  BOXTOP
+	db BOXRIGHT, BOXBOTTOM, BOXLEFT,  BOXTOP
+	db 0, 0, 0, 0
+	db BOXLEFT,  BOXTOP,    BOXLEFT,  BOXBOTTOM
+	db 0, 0, 0, 0
+	db BOXRIGHT, BOXBOTTOM, BOXRIGHT, BOXTOP
+	db 0, 0, 0, 0
+	db BOXLEFT,  BOXTOP,    BOXRIGHT, BOXBOTTOM
+	db BOXLEFT,  BOXBOTTOM, BOXRIGHT, BOXBOTTOM
+	db BOXLEFT,  BOXBOTTOM, BOXRIGHT, BOXTOP
+
+	public R_CheckBBox_
+R_CheckBBox_ proc far
+	push bx
+	push cx
+	push si
+	push di
+	push bp
+	push es
+
+	mov si, ax
+	mov es, dx
+
+	; di = area
+	xor di, di
+	mov ax, _viewx+2
+	cmp ax, es:[si+BOXRIGHT]	; viewx < right ?
+	jge box_right
+	cmp _viewx, 1				; is viewx <= left ? Round it up.
+	sbb ax, -1
+	cmp ax, es:[si+BOXLEFT]
+	jle box_x_done
+	mov di, 1
+	jmp short box_x_done
+box_right:
+	; a box always has a width, but the left side goes first
+	cmp _viewx, 1
+	sbb ax, -1
+	cmp ax, es:[si+BOXLEFT]
+	jle box_x_done
+	mov di, 2
+box_x_done:
+	mov ax, _viewy+2
+	cmp ax, es:[si+BOXTOP]		; viewy >= top ?
+	jge box_y_done
+	add di, 4
+	cmp _viewy, 1				; viewy > bottom ?
+	sbb ax, -1
+	cmp ax, es:[si+BOXBOTTOM]
+	jg box_y_done
+	add di, 4
+box_y_done:
+	cmp di, 5
+	jne box_outside
+	jmp box_visible				; inside of the box
+box_outside:
+
+	shl di, 2
+	xor bh, bh
+	mov bl, cs:[di+boxcorners]
+	mov ax, es:[bx+si]
+	mov bl, cs:[di+boxcorners+1]
+	mov dx, es:[bx+si]
+	sub ax, _viewx+2
+	sub dx, _viewy+2
+	call pointtoangle
+	sub ax, _viewangle16
+	mov cx, ax					; cx = angle1
+	xor bh, bh
+	mov bl, cs:[di+boxcorners+2]
+	mov ax, es:[bx+si]
+	mov bl, cs:[di+boxcorners+3]
+	mov dx, es:[bx+si]
+	sub ax, _viewx+2
+	sub dx, _viewy+2
+	call pointtoangle
+	sub ax, _viewangle16
+	mov bx, ax					; bx = angle2
+
+	cmp cx, bx
+	jge box_in_front
+	; Either angle1 or angle2 is behind us, so it doesn't matter if it gets the
+	; correct sign.
+	mov ax, cx
+	and ah, 0c0h
+	cmp ah, 80h
+	jne box_angle2_behind
+	mov cx, 7fffh
+	jmp short box_in_front
+box_angle2_behind:
+	mov bx, 8000h
+box_in_front:
+
+	cmp bx, CLIPANGLE
+	jge box_invisible			; both off the left edge
+	cmp cx, -CLIPANGLE
+	jle box_invisible			; both off the right edge
+	cmp cx, CLIPANGLE
+	jle box_angle1_ok
+	mov cx, CLIPANGLE
+box_angle1_ok:
+	cmp bx, -CLIPANGLE
+	jge box_angle2_ok
+	mov bx, -CLIPANGLE
+box_angle2_ok:
+	angletox
+	mov dx, ax					; dx = last column + 1
+	mov bx, cx
+	angletox					; ax = first column
+
+	; are all the columns solid already?
+	mov cx, dx
+	sub cx, ax
+	jbe box_invisible			; does not cross a pixel
+	mov di, offset DGROUP:_solidcol
+	add di, ax
+	push ds
+	pop es
+	xor al, al
+	cld
+	repne scasb
+	jne box_invisible
+box_visible:
+	mov al, 1
+	jmp short box_end
+box_invisible:
+	xor al, al
+box_end:
+	pop es
+	pop bp
+	pop di
+	pop si
+	pop cx
+	pop bx
+	ret
+R_CheckBBox_ endp
+
+
+; ax = 0FFFFFFFFh / cx:bx, cx != 0
+; It does the same as FixedReciprocalBig in m_fixwc.asm.
+; Changes bx, cx, dx, si and di.
+reciprocalbig macro
+	local rec_shift
+	mov si, bx
+	mov di, cx
+	mov ax, 0ffffh
+	mov dx, ax
+	test ch, ch
+	jz rec_shift
+	mov dl, dh					; at least 8 bits, so do those at once
+	xor dh, dh
+	mov bl, bh
+	mov bh, cl
+	mov cl, ch
+	xor ch, ch
+rec_shift:
+	shr dx, 1
+	shr cx, 1
+	rcr bx, 1
+	jnz rec_shift				; rcr doesn't change ZF
+	div bx
+	mov cx, ax
+	mul di
+	not ax
+	mov bx, ax
+	mov ax, cx
+	mul si
+	mov ax, cx
+	sub bx, dx
+	sbb dx, dx
+	add ax, dx
+endm
+
+
+; static int16_t R_PointToDist(int16_t x, int16_t y)
+; It does the same as the C version in r_draw.c.
+;
+; input:
+;   ax = x
+;   dx = y
+;
+; output:
+;   ax = distance to the view point
+
+	public R_PointToDist_
+R_PointToDist_ proc far
+	push bx
+	push cx
+	push si
+	push di
+	push bp
+
+	; cx:bx = abs(x - viewx)
+	mov cx, ax
+	xor bx, bx
+	sub bx, _viewx
+	sbb cx, _viewx+2
+	jns dist_x_positive
+	neg cx
+	neg bx
+	sbb cx, 0
+dist_x_positive:
+	; dx:ax = abs(y - viewy)
+	xor ax, ax
+	sub ax, _viewy
+	sbb dx, _viewy+2
+	jns dist_y_positive
+	neg dx
+	neg ax
+	sbb dx, 0
+dist_y_positive:
+
+	; cx:bx is the largest
+	cmp dx, cx
+	jb dist_sorted
+	ja dist_swap
+	cmp ax, bx
+	jbe dist_sorted
+dist_swap:
+	xchg ax, bx
+	xchg dx, cx
+dist_sorted:
+	test cx, cx
+	jz dist_zero				; less than 1
+
+	push cx
+	push bx
+	push dx
+	push ax
+	reciprocalbig
+	mov cx, ax
+
+	; dx:ax = dy * reciprocal >> FRACBITS
+	pop ax
+	mul cx
+	mov bx, dx
+	pop ax
+	mul cx
+	add ax, bx
+	adc dx, 0
+
+	; index of the sine table = 2047 - (dx:ax >> 6), and dx is 0 or 1
+	shr dx, 1
+	rcr ax, 1
+	shr ax, 5
+	mov bx, 2047
+	sub bx, ax
+	shl bx, 1
+	pop ax
+	pop dx
+	div word ptr [bx+_finesineTable_part_1]	; always more than dx
+
+dist_end:
+	pop bp
+	pop di
+	pop si
+	pop cx
+	pop bx
+	ret
+
+dist_zero:
+	xor ax, ax
+	jmp dist_end
+R_PointToDist_ endp
+
+
+; static fixed_t R_ScaleFromGlobalAngle(int16_t x)
+; It does the same as the C version in r_draw.c.
+;
+; input:
+;   ax = x
+;
+; output:
+;   dx:ax = scale
+
+	public R_ScaleFromGlobalAngle_
+R_ScaleFromGlobalAngle_ proc far
+	cmp _rw_distance, 0
+	jge scale_distance_ok
+	jmp R_ScaleFromGlobalAngleC_
+scale_distance_ok:
+	push bx
+	push cx
+	push si
+	push di
+	push ax
+
+	mov bx, ax
+	shl bx, 1
+	mov bx, [bx+_xtoviewangleTable]
+	add bx, ANG90				; anglea, its sine is always positive
+	mov si, bx
+	add si, _viewangle16
+	sub si, _rw_normalangle		; angleb
+
+	; cx:bx = den = rw_distance * sin(anglea)
+	shr bx, 3
+	cmp bx, 2048
+	jb scale_sine_a
+	neg bx
+	add bx, 4095
+scale_sine_a:
+	shl bx, 1
+	mov ax, [bx+_finesineTable_part_1]
+	mul _rw_distance
+	mov bx, ax
+	mov cx, dx
+
+	; dx = sin(angleb)
+	test si, si
+	js scale_smallest			; negative
+	shr si, 3
+	cmp si, 2048
+	jb scale_sine_b
+	neg si
+	add si, 4095
+scale_sine_b:
+	shl si, 1
+	mov dx, [si+_finesineTable_part_1]
+
+	test cx, cx
+	jz scale_small_den
+
+	; dx:ax = num = VIEWWINDOWHEIGHT * sin(angleb) = sin(angleb) << 7
+	push dx
+	reciprocalbig
+	mov cx, ax
+	pop dx
+	xor ax, ax
+	shr dx, 1
+	rcr ax, 1
+	mov al, dl
+	xchg al, ah					; ah = lo byte of dx, al = bit 7
+	mov dl, dh
+	xor dh, dh
+
+	; dx:ax = num * reciprocal >> FRACBITS
+	mov bx, dx
+	mul cx
+	mov ax, bx
+	mov bx, dx
+	mul cx
+	add ax, bx
+	adc dx, 0
+
+	; between 256 and 64 * FRACUNIT
+	cmp dx, 64
+	jae scale_largest
+	test dx, dx
+	jnz scale_end
+	test ah, ah
+	jnz scale_end
+scale_smallest:
+	mov ax, 256
+	xor dx, dx
+scale_end:
+	pop bx
+	pop di
+	pop si
+	pop cx
+	pop bx
+	ret
+
+scale_largest:
+	mov dx, 64
+	xor ax, ax
+	jmp scale_end
+
+scale_small_den:
+	pop ax
+	pop di
+	pop si
+	pop cx
+	pop bx
+	jmp R_ScaleFromGlobalAngleC_
+R_ScaleFromGlobalAngle_ endp
+
+
+; const drawseg_t* R_FindDrawSeg(const drawseg_t* ds, int16_t x1, int16_t x2)
+; Returns the last drawseg before ds that has a silhouette or a masked texture
+; and that overlaps with the columns x1 to x2, or NULL.
+;
+; input:
+;   bx = ds
+;   ax = x1
+;   dx = x2
+;
+; output:
+;   bx = drawseg
+
+	public R_FindDrawSeg_
+R_FindDrawSeg_ proc far
+	jmp short drawseg_next
+drawseg_check:
+	cmp [bx+DS_X1], dx
+	jg drawseg_next
+	cmp [bx+DS_X2], ax
+	jl drawseg_next
+	cmp byte ptr [bx+DS_SILHOUETTE], 0
+	jne drawseg_found
+	cmp word ptr [bx+DS_MASKEDTEXTURECOL], 0
+	jne drawseg_found
+drawseg_next:
+	sub bx, DS_SIZE
+	cmp bx, offset DGROUP:__s_drawsegs
+	jae drawseg_check
+	xor bx, bx
+drawseg_found:
+	ret
+R_FindDrawSeg_ endp
+
+
 ifdef TANDY2000
 ; void V_DrawPost2(uint8_t __far* dest, const byte __far* source, uint16_t mask, uint16_t count, uint16_t oddrow)
 ; Draws one post of a patch without scaling.
@@ -2358,6 +3107,54 @@ post_end:
 	pop ds
 	ret
 V_DrawPost2_ endp
+
+else
+; void V_DrawPost2(uint8_t __far* dest, const byte __far* source, uint16_t masks, uint16_t count, uint16_t oddrow)
+; Draws one post of a patch without scaling. The pixels are pairs of colors.
+;
+; input:
+;   es:di = dest
+;   dx:si = source
+;   bl = mask of the pixel to draw, bh = mask of the pixel to keep
+;   cx = count, at least 1
+;   ax = 1 if the first row is an odd row, 0 if not
+
+	public V_DrawPost2_
+V_DrawPost2_ proc far
+	push ds
+	mov ds, dx
+	cld
+	shr ax, 1
+	jc post_odd
+
+post_even:
+	lodsb
+	and al, bl
+	mov ah, es:[di]
+	and ah, bh
+	or  al, ah
+	stosb
+	add di, SCREENPITCH - 1
+	dec cx
+	jz post_end
+
+post_odd:
+	lodsb
+	ror al, 4				; swap the colors
+	and al, bl
+	mov ah, es:[di]
+	and ah, bh
+	or  al, ah
+	stosb
+	add di, SCREENPITCH - 1
+	dec cx
+	jnz post_even
+
+post_end:
+	pop ds
+	ret
+V_DrawPost2_ endp
+endif
 
 
 ; void R_DrawMaskedColumnSprite(const draw_column_vars_t *dcvars, const column_t __far* column)
@@ -2482,7 +3279,19 @@ masked_frac_ok:
 	mov di, masked_colormap
 	mov bp, masked_dest
 	add si, 3
+ifdef TANDY2000
 	runtex
+else
+	push es
+	mov es, _screenSegment
+	pop ds
+	xor bx, bx
+	call ax
+	push ds
+	pop es
+	push ss
+	pop ds
+endif
 	sub si, 3
 	pop bx
 	mov byte ptr cs:[bx], OPCODE_MOV_R8
@@ -2503,8 +3312,9 @@ R_DrawMaskedColumnSprite_ endp
 
 
 ; void R_DrawFuzzColumn(const draw_column_vars_t *dcvars)
-; Creates a fuzzy image by copying pixels from adjacent ones above and below,
-; with half of the dots black.
+; Creates a fuzzy image by copying pixels from adjacent ones above and below.
+; On the Tandy 2000 half of the dots are black, on the Mindset the pixels are
+; darkened with a color map.
 ;
 ; input:
 ;   ax = dcvars
@@ -2558,11 +3368,13 @@ fuzz_yh_ok:
 	mov ax, [bx+DC_X]
 	columnoffset ax
 	add di, ax
+ifdef TANDY2000
 	shr dl, 1
 	mov dl, 0cch
 	jnc fuzz_even
 	not dl
 fuzz_even:
+endif
 	mov si, fuzzpos
 	mov ds, _screenSegment
 
@@ -2572,6 +3384,7 @@ fuzz_row:
 	cmp si, offset fuzzoffset_end
 	je fuzz_restart
 fuzz_draw:
+ifdef TANDY2000
 plane = 0
 rept 3
 	mov al, [bx+di+plane*PLANEPITCH]
@@ -2585,6 +3398,21 @@ endif
 plane = plane + 1
 endm
 	not dl
+else
+	; the colors come from the row above or below, so swap them
+	mov bl, [bx+di]
+	xor bh, bh
+	mov al, byte ptr ss:[bx+_fullcolormap+FUZZ_COLORMAP+256]
+if COLSHIFT eq 0
+	mov [di], al
+else
+	mov ah, al
+	mov [di], ax
+if COLSHIFT eq 2
+	mov [di+2], ax
+endif
+endif
+endif
 	add di, SCREENPITCH
 	loop fuzz_row
 
@@ -2607,7 +3435,7 @@ R_DrawFuzzColumn_ endp
 
 
 ; void V_DrawOverlay(uint16_t dest, uint16_t bits, uint16_t words)
-; Draws MESSAGEROWS rows of a message, see V_DrawMessage in i_vt2000.c.
+; Draws MESSAGEROWS rows of a message, see V_DrawMessage.
 ;
 ; input:
 ;   di = dest
@@ -2615,6 +3443,12 @@ R_DrawFuzzColumn_ endp
 ;   ax = words of a row that are used
 
 MESSAGEROWS		equ 8
+
+ifdef TANDY2000
+ROWPITCH		equ PLANEPITCH
+else
+ROWPITCH		equ SCREENPITCH
+endif
 
 	public V_DrawOverlay_
 V_DrawOverlay_ proc far
@@ -2625,12 +3459,16 @@ V_DrawOverlay_ proc far
 	mov es, dx
 	cld
 	mov dx, ax
+ifdef TANDY2000
 	mov bx, MESSAGEROWS * 3
+else
+	mov bx, MESSAGEROWS
+endif
 overlay_row:
 	mov cx, dx
 overlay_word:
 	mov ax, [di]
-if VIEWWINDOWWIDTH eq 120
+if ROWPITCH eq 120 and SCREENPITCH eq 360
 	; The message is there for the bytes of the even and the odd columns.
 	; copyword only uses the half of a byte that's right for the column.
 	and ax, [si+DOTBYTES]
@@ -2647,10 +3485,10 @@ else
 endif
 	add si, 2
 	loop overlay_word
-	add si, PLANEPITCH
+	add si, ROWPITCH
 	sub si, dx
 	sub si, dx
-	add di, PLANEPITCH
+	add di, ROWPITCH
 	sub di, dx
 	sub di, dx
 	dec bx
@@ -2662,6 +3500,7 @@ V_DrawOverlay_ endp
 
 
 
+ifdef TANDY2000
 VRAM_SEGMENT	equ 0e000h
 VRAMPITCH		equ 80		; bytes per line
 VRAMOFFSET		equ 40 * VRAMPITCH + 10
@@ -2908,51 +3747,85 @@ melt_end:
 I_MeltColumn_ endp
 
 else
-; void V_DrawPost2(uint8_t __far* dest, const byte __far* source, uint16_t masks, uint16_t count, uint16_t oddrow)
-; Draws one post of a patch without scaling. The pixels are pairs of colors.
-;
-; input:
-;   es:di = dest
-;   dx:si = source
-;   bl = mask of the pixel to draw, bh = mask of the pixel to keep
-;   cx = count, at least 1
-;   ax = 1 if the first row is an odd row, 0 if not
+; void __interrupt __far TS_ServiceSchedule(void)
+; Interrupt service routine of the timer. It plays the sound effects, updates the
+; clock and calls the original one every 65536 ticks of 1193182 Hz.
 
-	public V_DrawPost2_
-V_DrawPost2_ proc far
+EOI_80186		equ 0ff22h
+TIMERINT		equ 8
+
+; task_t
+TASK_SERVICE	equ 0
+TASK_RATE		equ 4
+TASK_COUNT		equ 6
+TASK_ACTIVE		equ 8
+
+	public TS_ServiceSchedule_
+TS_ServiceSchedule_ proc far
+	push ax
 	push ds
-	mov ds, dx
-	cld
-	shr ax, 1
-	jc post_odd
+	mov ax, seg DGROUP
+	mov ds, ax
 
-post_even:
-	lodsb
-	and al, bl
-	mov ah, es:[di]
-	and ah, bh
-	or  al, ah
-	stosb
-	add di, SCREENPITCH - 1
-	dec cx
-	jz post_end
+	cmp _msfx_playing, 0
+	jne service_sound
+service_clock:
+	mov ax, _taskServiceRate
+	cmp _tasks+TASK_ACTIVE, 0
+	je service_bios
+	add word ptr _tasks+TASK_COUNT, ax
+	jc service_task
+	mov ax, word ptr _tasks+TASK_COUNT
+	cmp ax, word ptr _tasks+TASK_RATE
+	jae service_task
+service_task_done:
+	mov ax, _taskServiceRate
+service_bios:
+	add _taskServiceCount, ax
+	jc service_chain
 
-post_odd:
-	lodsb
-	ror al, 4				; swap the colors
-	and al, bl
-	mov ah, es:[di]
-	and ah, bh
-	or  al, ah
-	stosb
-	add di, SCREENPITCH - 1
-	dec cx
-	jnz post_even
-
-post_end:
+	push dx
+	mov dx, EOI_80186
+	mov ax, TIMERINT
+	out dx, ax
+	pop dx
 	pop ds
-	ret
-V_DrawPost2_ endp
+	pop ax
+	iret
+
+service_sound:
+	pusha
+	push es
+	cld
+	call MSFX_Service_
+	pop es
+	popa
+	jmp service_clock
+
+service_task:
+	mov ax, word ptr _tasks+TASK_RATE
+	sub word ptr _tasks+TASK_COUNT, ax
+	pusha
+	push es
+	cld
+	call dword ptr _tasks+TASK_SERVICE
+	pop es
+	popa
+	jmp service_task_done
+
+service_chain:
+	; jump to OldInt8 with the registers as they were
+	mov ax, _OldInt8
+	mov cs:old_int8, ax
+	mov ax, _OldInt8+2
+	mov cs:old_int8+2, ax
+	pop ds
+	pop ax
+	jmp dword ptr cs:old_int8
+
+old_int8		dw ?, ?
+TS_ServiceSchedule_ endp
+
 endif
 
 IVMINDA_TEXT ends

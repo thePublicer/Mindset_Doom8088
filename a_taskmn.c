@@ -43,8 +43,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
    Global variables
 ---------------------------------------------------------------------*/
 
-#if defined TANDY2000
-// The rates are never more than 10 ms, so 16 bits are enough
+#if defined MACHINE_80186
+// 16 bits are enough. On the Tandy 2000 the rates are never more than 10 ms.
 typedef uint16_t rate_t;
 #else
 typedef int32_t rate_t;
@@ -62,7 +62,7 @@ typedef struct
 #define TIMERINT 8
 
 #define MAX_TASKS 2
-#if defined TANDY2000
+#if defined MACHINE_80186
 #define MAX_SERVICE_RATE 0xffffU
 #else
 #define MAX_SERVICE_RATE 0x10000L
@@ -74,8 +74,6 @@ typedef struct
 #define MINDSET_TICK			2983	// 2.5 ms
 #define MINDSET_DEFAULT_TICKS	22		// 55 ms
 
-#define EOI_80186				0xff22
-#define EndOfInterrupt()		outpw(EOI_80186, TIMERINT)
 #elif defined TANDY2000
 // Timer 0 of the 80186 counts at 2 MHz. The BIOS lets it interrupt every 10 ms
 // and needs to be called that often. The rates are still counted in 1193182 Hz.
@@ -91,18 +89,25 @@ typedef struct
 #define EndOfInterrupt()		outp(0x20, 0x20)
 #endif
 
-static task_t tasks[MAX_TASKS];
+#if defined MINDSET
+// used by TS_ServiceSchedule(), which is in i_vminda.asm
+#define TASK_STATIC
+#else
+#define TASK_STATIC static
+#endif
+
+TASK_STATIC task_t tasks[MAX_TASKS];
 
 
 #if defined __DJGPP__
 static _go32_dpmi_seginfo OldInt8, NewInt8;
 #else
-static void __interrupt __far (*OldInt8)(void);
+TASK_STATIC void __interrupt __far (*OldInt8)(void);
 #endif
 
 
-static volatile rate_t taskServiceRate  = MAX_SERVICE_RATE;
-static volatile rate_t taskServiceCount = 0;
+TASK_STATIC volatile rate_t taskServiceRate  = MAX_SERVICE_RATE;
+TASK_STATIC volatile rate_t taskServiceCount = 0;
 
 static boolean isTS_Installed = false;
 
@@ -125,7 +130,7 @@ static void TS_SetClockSpeed(int32_t speed)
 		ticks = speed / MINDSET_TICK;
 		if (ticks == 0)
 			ticks = 1;
-		taskServiceRate = (int32_t)ticks * MINDSET_TICK;
+		taskServiceRate = ticks * MINDSET_TICK;
 	}
 	else
 	{
@@ -166,6 +171,12 @@ static void TS_SetClockSpeed(int32_t speed)
    Interrupt service routine
 ---------------------------------------------------------------------*/
 
+#if defined MINDSET
+// Task 0 is the game's clock. Task 1 is the sound effects, which have the rate
+// of the timer. Most of the time there's little to do, so then it only saves
+// the registers that it needs.
+extern void __interrupt __far TS_ServiceSchedule (void);
+#else
 static void __interrupt __far TS_ServiceSchedule (void)
 {
 	for (int16_t i = 0; i < MAX_TASKS; i++)
@@ -198,6 +209,7 @@ static void __interrupt __far TS_ServiceSchedule (void)
 		EndOfInterrupt();
 	}
 }
+#endif
 
 
 /*---------------------------------------------------------------------

@@ -698,7 +698,7 @@ boolean ST_NeedUpdate(void)
 }
 
 
-#if defined TANDY2000
+#if defined MACHINE_80186
 // The face changes the most often. If it's the only thing that has changed,
 // this draws just the face and the background behind it.
 // Returns false if everything has to be drawn.

@@ -87,7 +87,7 @@ typedef struct drawseg_s
 #define WALL_STATIC static
 #endif
 
-#if defined TANDY2000
+#if defined MACHINE_80186
 // i_vminda.asm draws the columns of sprites and uses their variables
 #define SPRITE_STATIC
 #else
@@ -118,9 +118,10 @@ WALL_STATIC int16_t* lastopening;
 #else
 #error unsupported VIEWWINDOWWIDTH value
 #endif
-static const uint8_t viewangletoxTable[4096 - 1023 - VIEWANGLETOXMAX];
+WALL_STATIC const uint8_t viewangletoxTable[4096 - 1023 - VIEWANGLETOXMAX];
 
 
+#if !defined MACHINE_80186
 static uint8_t viewangletox(int16_t va)
 {
 #ifdef RANGECHECK
@@ -137,15 +138,18 @@ static uint8_t viewangletox(int16_t va)
 	else						// VIEWANGLETOXMAX <= va < 3073
 		return viewangletoxTable[va - VIEWANGLETOXMAX];
 }
+#endif
 
 
-static const angle_t tantoangleTable[2049];
+WALL_STATIC const angle_t tantoangleTable[2049];
 
+#if !defined MACHINE_80186
 #if BYTE_ORDER == LITTLE_ENDIAN
 static const angle16_t* tantoangle16Table = ((angle16_t*)&tantoangleTable[0]) + 1;
 #endif
 #if BYTE_ORDER == BIG_ENDIAN
 static const angle16_t* tantoangle16Table = ((angle16_t*)&tantoangleTable[0]);
+#endif
 #endif
 
 #define tantoangle(t) tantoangleTable[t]
@@ -556,7 +560,9 @@ static const fixed_t  PSPRITEISCALE = FRACUNIT * SCREENWIDTH_VGA / VIEWWINDOWWID
 static const uint16_t PSPRITEYSCALE = FRACUNIT * (VIEWWINDOWHEIGHT * 5 / 4) / SCREENHEIGHT_VGA;
 static const uint16_t PSPRITEYFRACSTEP = (FRACUNIT * SCREENHEIGHT_VGA / (VIEWWINDOWHEIGHT * 5 / 4)) >> COLEXTRABITS; // = FixedReciprocal(PSPRITEYSCALE) >> COLEXTRABITS
 
+#if !defined MACHINE_80186
 static const angle16_t clipangle = 0x2008; // = xtoviewangleTable[0]
+#endif
 
 
 #if defined MACHINE_80186
@@ -770,17 +776,7 @@ static CONSTFUNC int16_t SlopeDiv(uint32_t num, uint32_t den)
 }
 
 
-#if defined TANDY2000
-// Only called with n <= d and d != 0, so the result is never more than SLOPERANGE
-int16_t SlopeDiv16(uint16_t n, uint16_t d);
-#pragma aux SlopeDiv16 =	\
-	"mov dx, 2048"			\
-	"mul dx"				\
-	"div bx"				\
-	parm [ax] [bx]			\
-	value [ax]				\
-	modify exact [ax dx]
-#else
+#if !defined MACHINE_80186
 static CONSTFUNC int16_t SlopeDiv16(uint16_t n, uint16_t d)
 {
 	if (d == 0)
@@ -886,6 +882,14 @@ CONSTFUNC angle_t R_PointToAngle3(fixed_t x, fixed_t y)
 #define R_PointToAngle(x,y) R_PointToAngle16((x)>>FRACBITS,(y)>>FRACBITS)
 
 
+#if defined MACHINE_80186
+// In i_vminda.asm, just like R_AddLine() and R_CheckBBox()
+angle16_t R_PointToAngle16(int16_t x, int16_t y);
+#pragma aux R_PointToAngle16	\
+	parm [ax] [dx]				\
+	value [ax]					\
+	modify exact [ax bx dx]
+#else
 static angle16_t R_PointToAngle16(int16_t x, int16_t y)
 {
     x = x - (viewx >> FRACBITS);
@@ -967,11 +971,16 @@ static angle16_t R_PointToAngle16(int16_t x, int16_t y)
     }
 }
 
+#endif
+
 
 #define SLOPEBITS    11
 #define DBITS      (FRACBITS-SLOPEBITS)
 
-WALL_STATIC CONSTFUNC int16_t R_PointToDist(int16_t x, int16_t y)
+#if defined MACHINE_80186
+int16_t R_PointToDist(int16_t x, int16_t y);	// in i_vminda.asm
+#else
+static CONSTFUNC int16_t R_PointToDist(int16_t x, int16_t y)
 {
     if (viewx == (fixed_t)x << FRACBITS && viewy == (fixed_t)y << FRACBITS)
         return 0;
@@ -988,6 +997,7 @@ WALL_STATIC CONSTFUNC int16_t R_PointToDist(int16_t x, int16_t y)
 
     return dx / finecosineapprox((FixedApproxDiv(dy,dx) >> DBITS) / 2);
 }
+#endif
 
 
 // Lighting constants.
@@ -1038,7 +1048,7 @@ const uint8_t* R_LoadColorMap(int16_t lightlevel)
 
 typedef void (*R_DrawColumn_f)(const draw_column_vars_t *dcvars);
 
-#if defined TANDY2000
+#if defined MACHINE_80186
 // In i_vminda.asm. The same as R_DrawMaskedColumn(R_DrawColumnSprite, dcvars, column)
 void R_DrawMaskedColumnSprite(const draw_column_vars_t *dcvars, const column_t __far* column);
 #pragma aux R_DrawMaskedColumnSprite	\
@@ -1163,7 +1173,7 @@ static void R_DrawVisSprite(const vissprite_t *vis)
     while (dcvars.x < VIEWWINDOWWIDTH)
     {
         const column_t __far* column = (const column_t __far*) ((const byte __far*)patch + (uint16_t)patch->columnofs[frac >> FRACBITS]);
-#if defined TANDY2000
+#if defined MACHINE_80186
         if (dcvars.colormap)
             R_DrawMaskedColumnSprite(&dcvars, column);
         else
@@ -1281,7 +1291,7 @@ static void R_RenderMaskedSegRange(const drawseg_t *ds, int16_t x1, int16_t x2)
 			// draw the texture
 			const column_t __far* column = (const column_t __far*) ((const byte __far*)patch + (uint16_t)patch->columnofs[xc]);
 
-#if defined TANDY2000
+#if defined MACHINE_80186
 			R_DrawMaskedColumnSprite(&dcvars, column);
 #else
 			R_DrawMaskedColumn(R_DrawColumnWall, &dcvars, column);
@@ -1324,6 +1334,16 @@ static PUREFUNC boolean R_PointOnSegSide(fixed_t x, fixed_t y, const seg_t __far
 // R_DrawSprite
 //
 
+#if defined MACHINE_80186
+// In i_vminda.asm. Returns the last drawseg before ds that has a silhouette or a
+// masked texture and that overlaps with the columns x1 to x2, or NULL.
+const drawseg_t* R_FindDrawSeg(const drawseg_t* ds, int16_t x1, int16_t x2);
+#pragma aux R_FindDrawSeg	\
+	parm [bx] [ax] [dx]		\
+	value [bx]				\
+	modify exact [bx]
+#endif
+
 static void R_DrawSprite (const vissprite_t* spr)
 {
     int16_t* clipbot = floorclip;
@@ -1346,6 +1366,11 @@ static void R_DrawSprite (const vissprite_t* spr)
     // (pointer check was originally nonportable
     // and buggy, by going past LEFT end of array):
 
+#if defined MACHINE_80186
+    // R_FindDrawSeg() skips the drawsegs that don't cover the sprite
+    for (const drawseg_t* ds = ds_p; (ds = R_FindDrawSeg(ds, spr->x1, spr->x2)) != NULL; )
+    {
+#else
     const drawseg_t* drawsegs  =_s_drawsegs;
 
     for (const drawseg_t* ds = ds_p; ds-- > drawsegs; )  // new -- killough
@@ -1353,6 +1378,7 @@ static void R_DrawSprite (const vissprite_t* spr)
         // determine if the drawseg obscures the sprite
         if (ds->x1 > spr->x2 || ds->x2 < spr->x1 || (!ds->silhouette && !ds->maskedtexturecol))
             continue;      // does not cover sprite
+#endif
 
         const int16_t r1 = ds->x1 < spr->x1 ? spr->x1 : ds->x1;
         const int16_t r2 = ds->x2 > spr->x2 ? spr->x2 : ds->x2;
@@ -1627,7 +1653,13 @@ static void R_ClearSprites(void)
 // rw_distance must be calculated first.
 //
 
-WALL_STATIC fixed_t R_ScaleFromGlobalAngle(int16_t x)
+// R_ScaleFromGlobalAngle() in i_vminda.asm calls this in the rare cases that it
+// can't handle itself
+#if defined MACHINE_80186
+fixed_t R_ScaleFromGlobalAngleC(int16_t x)
+#else
+static fixed_t R_ScaleFromGlobalAngle(int16_t x)
+#endif
 {
   int16_t anglea = ANG90_16 + xtoviewangleTable[x];
   int16_t angleb = anglea + viewangle16 - rw_normalangle;
@@ -1649,6 +1681,27 @@ WALL_STATIC fixed_t R_ScaleFromGlobalAngle(int16_t x)
 
 #define MINZ        (FRACUNIT*4)
 #define MAXZ        (FRACUNIT*1280)
+
+#if defined MACHINE_80186
+// No sprite of a thing reaches further than this from its center. It's three
+// times what the widest one needs, so it doesn't matter that things are rounded.
+#define MAXSPRITEEXTENT (128L * FRACUNIT)
+
+typedef char assertFracstep[(VIEWWINDOWHEIGHT << COLEXTRABITS) == 16384 ? 1 : -1];
+
+// Returns (a << FRACBITS) / b
+fixed_t FixedDivIntegers(uint16_t a, uint16_t b);
+#pragma aux FixedDivIntegers =	\
+	"xor dx, dx"				\
+	"div bx"					\
+	"mov cx, ax"				\
+	"xor ax, ax"				\
+	"div bx"					\
+	"mov dx, cx"				\
+	parm [ax] [bx]				\
+	value [dx ax]				\
+	modify exact [ax cx dx]
+#endif
 
 #define SPR_FLIPPED(s, r) (s->flipmask & (1 << r))
 
@@ -1678,6 +1731,12 @@ static void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
     fixed_t tx = -(yc + (-xs));
 
     // too far off the side?
+#if defined MACHINE_80186
+    // The angle of view is 90 degrees, so this only leaves the sprites that are
+    // at least partially in view. Now they don't have to be loaded to find out.
+    if (D_abs(tx) > tz + MAXSPRITEEXTENT)
+        return;
+#endif
     if (D_abs(tx)>(tz<<2))
         return;
 
@@ -1706,7 +1765,11 @@ static void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
         tx -= ((int32_t)patch->leftoffset) << FRACBITS;
 
     //const fixed_t xscale = FixedDiv(PROJECTION, tz);
+#if defined MACHINE_80186
+    const fixed_t xscale = FixedDivIntegers(VIEWWINDOWWIDTH / 2, tz >> FRACBITS);
+#else
     const fixed_t xscale = PROJECTION / (tz >> FRACBITS);
+#endif
 
     fixed_t xl = CENTERX * FRACUNIT + FixedMul(tx,xscale);
     const int16_t x1 = (xl >> FRACBITS);
@@ -1747,8 +1810,13 @@ static void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
     }
 
     //vis->scale           = FixedDiv(PROJECTIONY, tz);
+#if defined MACHINE_80186
+    vis->scale           = FixedDivIntegers(VIEWWINDOWHEIGHT, tz >> FRACBITS);
+    vis->fracstep        = ((uint16_t)(tz >> FRACBITS) << 2) | ((uint16_t)tz >> 14);
+#else
     vis->scale           = (VIEWWINDOWHEIGHT * FRACUNIT) / (tz >> FRACBITS);
     vis->fracstep        = tz / (VIEWWINDOWHEIGHT << COLEXTRABITS);
+#endif
     vis->lump_num        = sprframe->lump[rot];
     vis->patch_topoffset = patch->topoffset;
     vis->gx              = fx;
@@ -2560,7 +2628,7 @@ static void R_StoreWallRange(const int16_t start, const int16_t stop)
 // cph - converted to R_RecalcLineFlags. This recalculates all the flags for
 // a line, including closure and texture tiling.
 
-static void R_RecalcLineFlags(void)
+WALL_STATIC void R_RecalcLineFlags(void)
 {
     const side_t __far* side = &_g_sides[curline->sidenum];
 
@@ -2615,7 +2683,7 @@ static void R_RecalcLineFlags(void)
 // Replaces the old R_Clip*WallSegment functions. It draws bits of walls in those
 // columns which aren't solid, and updates the solidcol[] array appropriately
 
-static void R_ClipWallSegment(int16_t first, int16_t last, const boolean solid)
+WALL_STATIC void R_ClipWallSegment(int16_t first, int16_t last, const boolean solid)
 {
     byte *p;
     while (first < last)
@@ -2651,51 +2719,17 @@ static void R_ClipWallSegment(int16_t first, int16_t last, const boolean solid)
 // R_ClearClipSegs
 //
 
-#if defined TANDY2000
-// Returns dx1 * dy2 - dy1 * dx2 < FRACUNIT
-boolean R_IsClockwise(int16_t dx1, int16_t dy2, int16_t dy1, int16_t dx2);
-#pragma aux R_IsClockwise =	\
-	"imul dx"				\
-	"xchg ax, bx"			\
-	"mov  si, dx"			\
-	"imul cx"				\
-	"sub  bx, ax"			\
-	"sbb  si, dx"			\
-	"mov  ax, si"			\
-	"dec  ax"				\
-	"rol  ax, 1"			\
-	"and  al, 1"			\
-	parm [ax] [dx] [bx] [cx]	\
-	value [al]				\
-	modify exact [ax bx dx si]
-
-
-// Close to the line, it may also return true for the back side. R_AddLine() uses
-// rounded angles, so it doesn't always agree with this then.
-static boolean R_IsFrontSide(const seg_t __far* line)
-{
-    const int16_t x = viewx >> FRACBITS;
-    const int16_t y = viewy >> FRACBITS;
-
-    return R_IsClockwise(line->v1.x - x, line->v2.y - y, line->v1.y - y, line->v2.x - x);
-}
-#endif
-
-
 //
 // R_AddLine
 // Clips the given segment
 // and adds any visible pieces to the line list.
 //
 
+#if defined MACHINE_80186
+void R_AddLine(const seg_t __far* line);
+#else
 static void R_AddLine(const seg_t __far* line)
 {
-#if defined TANDY2000
-    // Skip the back side of a line, without the two divisions of the angles
-    if (!R_IsFrontSide(line))
-        return;
-#endif
-
     curline = line;
 
     angle16_t angle1 = R_PointToAngle16(line->v1.x, line->v1.y);
@@ -2760,6 +2794,7 @@ static void R_AddLine(const seg_t __far* line)
         R_ClipWallSegment (x1, x2, linedef->r_flags & RF_CLOSED);
     }
 }
+#endif
 
 //
 // R_Subsector
@@ -2837,6 +2872,9 @@ static void R_Subsector(int16_t num)
 //  if some part of the bbox might be visible.
 //
 
+#if defined MACHINE_80186
+boolean R_CheckBBox(const int16_t __far* bspcoord);
+#else
 static const byte checkcoord[12][4] =
 {
   {3,0,2,1},
@@ -2904,6 +2942,7 @@ static boolean R_CheckBBox(const int16_t __far* bspcoord)
 
     return true;
 }
+#endif
 
 //Render a BSP subsector if bspnum is a leaf node.
 //Return false if bspnum is frame node.
@@ -3093,7 +3132,7 @@ void R_RenderPlayerView (player_t* player)
 }
 
 
-static const uint8_t viewangletoxTable[4096 - 1023 - VIEWANGLETOXMAX] =
+WALL_STATIC const uint8_t viewangletoxTable[4096 - 1023 - VIEWANGLETOXMAX] =
 {
 #if VIEWWINDOWWIDTH == 240
     239, 239, 239, 239, 239,
@@ -3676,7 +3715,7 @@ static const uint8_t viewangletoxTable[4096 - 1023 - VIEWANGLETOXMAX] =
 //
 // Effective size is 2049;
 // The +1 size is to handle the case when x==y without additional checking.
-static const angle_t tantoangleTable[2049] =
+WALL_STATIC const angle_t tantoangleTable[2049] =
 {
     0,333772,667544,1001315,1335086,1668857,2002626,2336395,
     2670163,3003929,3337694,3671457,4005219,4338979,4672736,5006492,

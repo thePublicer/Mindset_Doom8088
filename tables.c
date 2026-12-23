@@ -50,7 +50,10 @@
 #include "globdata.h"
 
 
-static const uint16_t finesineTable_part_1[2048] =
+#if !defined MACHINE_80186	// used by i_vminda.asm
+static
+#endif
+const uint16_t finesineTable_part_1[2048] =
 {
     25,75,125,175,226,276,326,376,
     427,477,527,578,628,678,728,779,

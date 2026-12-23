@@ -65,7 +65,7 @@ void V_DrawPatchNotScaled(int16_t x, int16_t y, const patch_t __far* patch);
 #define V_DrawNamePatchScaled(x,y,name) V_DrawNumPatchScaled(x,y,W_GetNumForName(name))
 
 
-#if defined TANDY2000
+#if defined MACHINE_80186
 // Draws the message with drawtext, which returns its width. That's only needed
 // if the message has changed.
 void V_DrawMessage(int16_t (*drawtext)(void), boolean changed);
