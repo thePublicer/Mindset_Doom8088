@@ -83,7 +83,7 @@ boolean P_BlockThingsIterator(int16_t x, int16_t y, boolean func(mobj_t __far*))
 // Increment validcount first.
 boolean P_BoxLinesIterator(boolean func(line_t __far*));
 
-#if defined MINDSET
+#if defined MACHINE_80186
 // P_BoxLinesIterator remembers the lines of the last box.
 // Call this when the lines aren't the same lines anymore.
 extern int16_t boxlines_count;

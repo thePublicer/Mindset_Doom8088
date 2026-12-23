@@ -189,7 +189,7 @@ thinker_t __far* P_NextThinker(thinker_t __far* th)
 // external and using P_RemoveThinkerDelayed() implicitly.
 //
 
-#if defined MINDSET
+#if defined MACHINE_80186
 // in p_minda.asm
 void P_RunThinkers(void);
 #else

@@ -162,6 +162,18 @@ static void D_Display (void)
     // save the current screen if about to wipe
     boolean wipe = (_g_gamestate != wipegamestate);
 
+#if defined TANDY2000
+    // The title takes long to draw. Leave it alone if it's already on the
+    // screen, without a menu on top of it.
+    static boolean titleshown = false;
+    boolean title = _g_gamestate == GS_DEMOSCREEN && !_g_menuactive && !wipe;
+
+    if (title && titleshown)
+        return;
+
+    titleshown = title;
+#endif
+
     if (wipe)
         wipe_StartScreen();
 
@@ -389,7 +401,7 @@ const demostates[] =
 
 static int16_t  demosequence;
 
-#if defined MINDSET
+#if defined MACHINE_80186
 #define MIN_ZONE_SIZE_DEMO (220 * 1024L)
 #endif
 
@@ -410,8 +422,8 @@ static void D_DoAdvanceDemo(void)
     if (!demostates[++demosequence].func)
         demosequence = 0;
 
-#if defined MINDSET
-    // demo3 is played on E1M7, which doesn't fit in the memory of an M1001
+#if defined MACHINE_80186
+    // demo3 is played on E1M7, which needs a lot of memory
     if (demosequence == 1 && Z_GetZoneSize() < MIN_ZONE_SIZE_DEMO)
         demosequence = 0;
 #endif

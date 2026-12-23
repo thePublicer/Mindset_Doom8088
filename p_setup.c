@@ -262,7 +262,7 @@ static void P_LoadNodes (int16_t lump)
 
 static int16_t numthings;
 
-#if defined MINDSET
+#if defined MACHINE_80186
 #define NUM_SPARE_THINGS 8	// puffs, blood, missiles and drops
 #endif
 
@@ -271,7 +271,7 @@ static void P_LoadThings(int16_t lump)
 	_g_thingPoolSize = W_LumpLength(lump) / sizeof(mapthing_t);
 	numthings = _g_thingPoolSize;
 
-#if defined MINDSET
+#if defined MACHINE_80186
 	// Memory is tight, so only reserve room for the things of this skill level.
 	// P_NewMobj() allocates more when needed.
 	const mapthing_t __far* data = W_GetLumpByNum(lump);
@@ -590,7 +590,7 @@ void P_SetupLevel(int16_t map)
 
     P_InitThinkers();
 
-#if defined MINDSET
+#if defined MACHINE_80186
     P_ForgetBoxLines();
 #endif
 

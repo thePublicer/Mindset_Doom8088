@@ -65,6 +65,17 @@ typedef struct
 
 #define EOI_80186				0xff22
 #define EndOfInterrupt()		outpw(EOI_80186, TIMERINT)
+#elif defined TANDY2000
+// Timer 0 of the 80186 counts at 2 MHz. The BIOS lets it interrupt every 10 ms
+// and needs to be called that often. The rates are still counted in 1193182 Hz.
+#define TANDY2000_BIOS_RATE		11932	// 10 ms
+#define TANDY2000_BIOS_COUNT	20000
+
+#define TIMER0_COUNT			0xff50
+#define TIMER0_MAXCOUNT_A		0xff52
+
+#define EOI_80186				0xff22
+#define EndOfInterrupt()		outpw(EOI_80186, TIMERINT)
 #else
 #define EndOfInterrupt()		outp(0x20, 0x20)
 #endif
@@ -115,6 +126,14 @@ static void TS_SetClockSpeed(int32_t speed)
 	regs.h.ah = 0x34;	// set system timer rate
 	regs.w.cx = ticks;
 	int86(0xee, &regs, &regs);
+#elif defined TANDY2000
+	if (0 < speed && speed < TANDY2000_BIOS_RATE)
+		taskServiceRate = speed;
+	else
+		taskServiceRate = TANDY2000_BIOS_RATE;
+
+	outpw(TIMER0_MAXCOUNT_A, taskServiceRate * TANDY2000_BIOS_COUNT / TANDY2000_BIOS_RATE);
+	outpw(TIMER0_COUNT, 0);
 #else
 	if (0 < speed && speed < MAX_SERVICE_RATE)
 		taskServiceRate = speed;
@@ -154,9 +173,15 @@ static void __interrupt __far TS_ServiceSchedule (void)
 	}
 
 	taskServiceCount += taskServiceRate;
+#if defined TANDY2000
+	if (taskServiceCount >= TANDY2000_BIOS_RATE)
+	{
+		taskServiceCount -= TANDY2000_BIOS_RATE;
+#else
 	if (taskServiceCount > 0xffffL)
 	{
 		taskServiceCount &= 0xffff;
+#endif
 		_chain_intr(OldInt8);
 	} else {
 		EndOfInterrupt();

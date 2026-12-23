@@ -65,7 +65,18 @@ extern fixed_t  viewcos, viewsin;
 
 extern angle_t viewangle;
 
-#if defined MINDSET
+#if defined TANDY2000
+// Every color map has the bytes of the three planes for the even rows, followed
+// by those for the odd rows. To make up for the size, there's one for every two
+// light levels. They're in the segment of the code that uses them, so pointers
+// to a color map are offsets in that segment.
+#define COLORMAP_SIZE		(6 * 256)
+#define NUM_COLORMAPS		17
+#define COLORMAP_OFFSET(n)	(((n) >> 1) * COLORMAP_SIZE)
+
+extern uint8_t __far colormaps[COLORMAP_SIZE * NUM_COLORMAPS];
+#define fullcolormap		((const uint8_t*)D_FP_OFF(colormaps))
+#elif defined MINDSET
 // Every color map is followed by a copy with the two colors of each dither pair
 // swapped, for the odd rows. To make up for the size, there's one for every two
 // light levels.
@@ -79,7 +90,9 @@ extern angle_t viewangle;
 #define COLORMAP_OFFSET(n)	((n) * COLORMAP_SIZE)
 #endif
 
+#if !defined TANDY2000
 extern const uint8_t fullcolormap[COLORMAP_SIZE * NUM_COLORMAPS];
+#endif
 extern const uint8_t* fixedcolormap;
 
 extern int16_t   __far* textureheight; //needed for texture pegging (and TFE fix - killough)
@@ -115,7 +128,13 @@ void R_DrawPlanes (void);
 visplane_t __far* R_FindPlane(fixed_t height, int16_t picnum, int16_t lightlevel);
 visplane_t __far* R_DupPlane(const visplane_t __far* pl, int16_t start, int16_t stop);
 visplane_t __far* R_CheckPlane(visplane_t __far* pl, int16_t start, int16_t stop);
-byte R_GetPlaneColor(int16_t picnum, int16_t lightlevel);
+#if defined TANDY2000
+typedef int16_t plane_color_t;	// pointer to a color in a color map
+#else
+typedef byte plane_color_t;
+#endif
+
+plane_color_t R_GetPlaneColor(int16_t picnum, int16_t lightlevel);
 void R_ResetPlanes(void);
 void R_ClearPlanes(void);
 

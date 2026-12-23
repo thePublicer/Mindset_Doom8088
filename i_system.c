@@ -75,6 +75,22 @@ static byte keyboardqueue[KBDQUESIZE];
 static int16_t kbdtail, kbdhead;
 static boolean isKeyboardIsrSet = false;
 
+#if defined TANDY2000
+// The keyboard has its own interrupt, on the second 8259A
+#undef KEYBOARDINT
+#define KEYBOARDINT				0x78
+
+#define KBD_DATA				0x52	// port B of the 8255A
+#define KBD_SELECT				0x54	// port C selects what's on port B
+#define KBD_SELECT_SCANCODE		0x03
+
+#define PIC2_COMMAND			0x70
+#define PIC2_READ_ISR			0x0b
+
+#define EOI_80186				0xff22
+#define EOI_NONSPECIFIC			0x8000
+#endif
+
 #if defined MINDSET
 // The Mindset's BIOS calls INT 9 when its system controller has a scan code.
 #define SYSCTRL_DATA			0x8280
@@ -171,6 +187,16 @@ static void __interrupt __far I_KeyboardISR(void)
 
 	keyboardqueue[kbdhead & (KBDQUESIZE - 1)] = scancode;
 	kbdhead++;
+#elif defined TANDY2000
+	outp(KBD_SELECT, KBD_SELECT_SCANCODE);
+	keyboardqueue[kbdhead & (KBDQUESIZE - 1)] = inp(KBD_DATA);
+	kbdhead++;
+
+	// acknowledge the interrupt, for the 80186 only if the 8259A has no other
+	outp(PIC2_COMMAND, 0x20);
+	outp(PIC2_COMMAND, PIC2_READ_ISR);
+	if (inp(PIC2_COMMAND) == 0)
+		outpw(EOI_80186, EOI_NONSPECIFIC);
 #else
 	// Get the scan code
 	keyboardqueue[kbdhead & (KBDQUESIZE - 1)] = inp(0x60);
@@ -213,6 +239,14 @@ void I_InitKeyboard(void)
 #define SC_DOWNARROW		0x50
 #define SC_LEFTARROW		0x4b
 #define SC_RIGHTARROW		0x4d
+
+#if defined TANDY2000
+// The codes above are for the keypad, these are for the arrow keys
+#define SC_T2K_UPARROW		0x29
+#define SC_T2K_DOWNARROW	0x4a
+#define SC_T2K_LEFTARROW	0x2b
+#define SC_T2K_RIGHTARROW	0x4e
+#endif
 
 #define SC_Q	0x10
 #define SC_P	0x19
@@ -272,13 +306,13 @@ void I_StartTic(void)
 	byte k;
 	event_t ev;
 
-#if defined MINDSET
+#if defined MACHINE_80186
 	const int16_t first = kbdtail;
 #endif
 
 	while (kbdtail < kbdhead)
 	{
-#if defined MINDSET
+#if defined MACHINE_80186
 		// A frame takes longer than a short key press, so when a key is pressed
 		// and released since the last tic, keep the release for the next tic.
 		k = keyboardqueue[kbdtail & (KBDQUESIZE - 1)];
@@ -331,15 +365,27 @@ void I_StartTic(void)
 			case SC_RSHIFT:
 				ev.data1 = KEYD_SPEED;
 				break;
+#if defined TANDY2000
+			case SC_T2K_UPARROW:
+#endif
 			case SC_UPARROW:
 				ev.data1 = KEYD_UP;
 				break;
+#if defined TANDY2000
+			case SC_T2K_DOWNARROW:
+#endif
 			case SC_DOWNARROW:
 				ev.data1 = KEYD_DOWN;
 				break;
+#if defined TANDY2000
+			case SC_T2K_LEFTARROW:
+#endif
 			case SC_LEFTARROW:
 				ev.data1 = KEYD_LEFT;
 				break;
+#if defined TANDY2000
+			case SC_T2K_RIGHTARROW:
+#endif
 			case SC_RIGHTARROW:
 				ev.data1 = KEYD_RIGHT;
 				break;
@@ -470,9 +516,11 @@ static void I_Shutdown(void)
 
 segment_t I_GetTextModeVideoMemorySegment(void);
 
-#if defined MINDSET
+#if defined MACHINE_80186
 extern uint16_t screenSegment;
+#endif
 
+#if defined MINDSET
 
 //
 // I_PrintEndoom40
@@ -531,17 +579,19 @@ void I_Quit(void)
 	int16_t lumpnum = W_GetNumForName("ENDOOM");
 	union REGS regs;
 
-#if defined MINDSET
+#if defined MACHINE_80186
 	// The text screen isn't at B800:0000, so print the text through the BIOS
 	// The game is over, so there's room for it in the back buffer
 	uint8_t __far* endoom = D_MK_FP(screenSegment, 0);
 	W_ReadLumpByNum(lumpnum, endoom);
 
+#if defined MINDSET
 	if (I_GetTextColumns() == 40)
 	{
 		I_PrintEndoom40(endoom);
 		exit(0);
 	}
+#endif
 
 	for (uint16_t i = 0; i < 80 * 23; i++)
 	{

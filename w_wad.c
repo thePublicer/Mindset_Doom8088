@@ -44,7 +44,7 @@
 
 #include <stdint.h>
 
-#if defined MINDSET
+#if defined MACHINE_80186
 #include <dos.h>
 #include <io.h>
 #endif
@@ -88,7 +88,7 @@ static int16_t numlumps;
 
 static filelump_t __far* fileinfo;
 
-#if !defined MINDSET
+#if !defined MACHINE_80186
 static	// used by R_StoreWallRange() in i_vminda.asm
 #endif
 void __far*__far* lumpcache;
@@ -99,7 +99,7 @@ void __far*__far* lumpcache;
 
 #define BUFFERSIZE 512
 
-#if !defined MINDSET
+#if !defined MACHINE_80186
 static void _ffread(void __far* ptr, uint16_t size, FILE* fp)
 {
 	uint8_t __far* dest = ptr;
@@ -159,7 +159,7 @@ static boolean W_LoadWADIntoXMS(void)
 }
 
 
-#if defined MINDSET
+#if defined MACHINE_80186
 // Let DOS read everything at once, directly to where it has to go
 static void W_ReadDataFromFile(void __far* dest, uint32_t src, uint16_t length)
 {

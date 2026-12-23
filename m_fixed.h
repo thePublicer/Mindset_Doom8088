@@ -70,7 +70,7 @@ fixed_t CONSTFUNC FixedMul3216(fixed_t a, uint16_t blw);
 
 //Approx Reciprocal of v
 // Divide FFFFFFFFh by a number.
-#if defined C_ONLY && !defined MINDSET
+#if defined C_ONLY && !defined MACHINE_80186
 #define FixedReciprocal(v)      (0xffffffffu/(v))
 #define FixedReciprocalBig(v)   (0xffffffffu/(v))
 #define FixedReciprocalSmall(v) (0xffffffffu/(uint16_t)(v))

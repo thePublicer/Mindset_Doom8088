@@ -46,6 +46,29 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define SND_TICRATE     140     // tic rate for updating sound
 
 
+#if defined TANDY2000
+// The speaker is on counter 0 of the 8253, which counts at 1 MHz
+#define SPEAKER_COMMAND			0x46
+#define SPEAKER_COUNTER			0x40
+#define SPEAKER_MODE			0x36
+
+// The enable port can't be read, so the BIOS keeps its value
+#define ENABLE_PORT				0x00
+#define ENABLE_SPEAKER			0x0c	// the counter's gate and the speaker
+#define ENABLE_VALUE			(*(volatile uint8_t __far*)D_MK_FP(0x40, 0x87))
+
+#define SpeakerOn()				outp(ENABLE_PORT, ENABLE_VALUE |=  ENABLE_SPEAKER)
+#define SpeakerOff()			outp(ENABLE_PORT, ENABLE_VALUE &= ~ENABLE_SPEAKER)
+#else
+#define SPEAKER_COMMAND			0x43
+#define SPEAKER_COUNTER			0x42
+#define SPEAKER_MODE			0xb6
+
+#define SpeakerOn()				outp(0x61, inp(0x61) | 0x3)
+#define SpeakerOff()			outp(0x61, inp(0x61) & 0xfc)
+#endif
+
+
 static uint16_t	data[146];
 static int16_t	PCFX_LengthLeft;
 static const uint16_t *PCFX_Sound = NULL;
@@ -68,7 +91,7 @@ static void PCFX_Stop(void)
 	_disable();
 
 	// Turn off speaker
-	outp(0x61, inp(0x61) & 0xfc);
+	SpeakerOff();
 
 	PCFX_Sound      = NULL;
 	PCFX_LastSample = 0;
@@ -94,18 +117,18 @@ static void PCFX_Service(void)
 			PCFX_LastSample = value;
 			if (value)
 			{
-				outp(0x43, 0xb6);
-				outp(0x42, LOBYTE(value));
-				outp(0x42, HIBYTE(value));
-				outp(0x61, inp(0x61) | 0x3);
+				outp(SPEAKER_COMMAND, SPEAKER_MODE);
+				outp(SPEAKER_COUNTER, LOBYTE(value));
+				outp(SPEAKER_COUNTER, HIBYTE(value));
+				SpeakerOn();
 			} else
-				outp(0x61, inp(0x61) & 0xfc);
+				SpeakerOff();
 		}
 
 		if (--PCFX_LengthLeft == 0)
 		{
 			// Turn off speaker
-			outp(0x61, inp(0x61) & 0xfc);
+			SpeakerOff();
 
 			PCFX_Sound      = NULL;
 			PCFX_LastSample = 0;
@@ -134,6 +157,12 @@ void PCFX_Play(int16_t lumpnum)
 	PCFX_LengthLeft = pcspkmuse->length;
 	_fmemcpy(data, pcspkmuse->data, pcspkmuse->length * sizeof(uint16_t));
 	Z_ChangeTagToCache(pcspkmuse);
+
+#if defined TANDY2000
+	// from 1193182 Hz to 1 MHz
+	for (int16_t i = 0; i < PCFX_LengthLeft; i++)
+		data[i] = ((uint32_t)data[i] * 54925) >> 16;
+#endif
 
 	_disable();
 

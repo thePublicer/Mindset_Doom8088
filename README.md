@@ -75,6 +75,9 @@ Watch what it looks like on a real PC [here](https://www.youtube.com/watch?v=oAX
 ### Mindset 320x200 16 color mode, effective resolution 60x128
 ![Doom8088 in 16 colors](readme_imgs/doommindset.png?raw=true)
 
+### Tandy 2000 640x400 8 color mode, effective resolution 60x128
+![Doom8088 in 8 colors](readme_imgs/doomtandy2000.png?raw=true)
+
 ## Controls:
 |Action                           |Keys         |
 |---------------------------------|-------------|
@@ -151,7 +154,7 @@ For debugging purposes, the Zone memory can be increased significantly this way.
 It's also possible to build a 16-bit version with Watcom: Run `setenvwc.bat` followed by `bwc16.bat`.
 
 
-The Mindset version has its own build script, see [below](#mindset).
+The Mindset and Tandy 2000 versions have their own build scripts, see below for the [Mindset](#mindset) and the [Tandy 2000](#tandy-2000).
 
 3) (Optional) Compress `DOOM8088.EXE` with [LZEXE](https://bellard.org/lzexe), just like all the other 16-bit id Software games.
 
@@ -190,3 +193,30 @@ playing, the game logic runs up to four times per frame to keep up, so that's sl
 |30x128              |3.6        |2.0    |
 |60x128              |2.9        |1.8    |
 |120x128             |2.0        |1.5    |
+
+## Tandy 2000
+There's also a version for the [Tandy 2000](https://en.wikipedia.org/wiki/Tandy_2000), a 1983 computer with an 8 MHz 80186 that runs MS-DOS, but isn't IBM PC compatible enough for the other versions.
+
+It needs a hard disk, the high resolution graphics board and 512 kB of memory. E1M6 needs 640 kB: with less, the game stops with an error message when that level starts.
+
+**What's different?:**
+ - 640x400 with 8 colors. Each Doom color is a pattern of 4x2 dots in up to three of them
+ - The game is in the middle of the screen, 480x320 dots big. There's no hardware that helps with drawing or copying
+ - Sound effects on the PC speaker
+
+**Building:**
+1) Install Open Watcom, like for the [Mindset](#mindset).
+
+2) Run `./btandy2k.sh`, or `./btandy2k.sh 30` or `./btandy2k.sh 120` for another level of detail. `DOOM8088.EXE` is in the directory `TANDY2K`.
+
+3) Convert `DOOM1.WAD` of the VGA version of Doom8088: `python3 tools/tandywad.py DOOM1.WAD TANDY2K/DOOMT2K.WAD`
+
+4) Copy `DOOM8088.EXE` and `DOOMT2K.WAD` to the same directory on the Tandy 2000.
+
+Speed of demo3 on an emulated Tandy 2000 with 768 kB, in frames per second:
+
+|Effective resolution|`-timedemo`|Playing|
+|--------------------|-----------|-------|
+|30x128              |4.1        |2.4    |
+|60x128              |3.1        |2.0    |
+|120x128             |1.8        |1.3    |

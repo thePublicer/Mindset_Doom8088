@@ -14,8 +14,9 @@
 ; You should have received a copy of the GNU General Public License
 ; along with this program. If not, see <https://www.gnu.org/licenses/>.
 ;
-; Column and wall drawing for the Mindset, for Open Watcom's
-; assembler. VIEWWINDOWWIDTH must be defined: 30, 60 or 120.
+; Column and wall drawing for the Mindset and the Tandy 2000, for Open Watcom's
+; assembler. VIEWWINDOWWIDTH must be defined: 30, 60 or 120, and TANDY2000 for
+; the Tandy 2000.
 ;
 ; The columns are drawn with unrolled code, one block per screen row, so the
 ; row's offset is in the instruction and even and odd rows can differ: they
@@ -23,17 +24,38 @@
 ; Drawing starts by calling the block of the first row. It ends with a RET
 ; that's put in the block after the last row, and taken out afterwards.
 ;
+; On the Tandy 2000 a row has three planes. A color has six bytes: three for the
+; even rows and three for the odd ones. See i_vt2000.c.
+;
 ; R_StoreWallRange is here too, because it draws most of the columns.
 ;
 
 .186
 
+ifdef TANDY2000
+if VIEWWINDOWWIDTH eq 120
+PLANEPITCH		equ 120		; bytes per row of a plane in the back buffer
+else
+PLANEPITCH		equ 60
+endif
+SCREENPITCH		equ PLANEPITCH * 3
+COLORMAP_PLANE	equ 256		; from one byte of a color to the next one
+COLORMAP_ODD	equ 768
+COLORMAPS_SIZE	equ 17 * 1536
+else
 SCREENPITCH		equ 120		; bytes per row of the back buffer
 VRAMPITCH		equ 160		; bytes per row of the frame buffer
+endif
 VIEWHEIGHT		equ 128
 CENTERY			equ VIEWHEIGHT / 2
 
+ifdef TANDY2000
 if VIEWWINDOWWIDTH eq 30
+COLSHIFT equ 1				; 2 bytes, 16 dots per column
+else
+COLSHIFT equ 0				; 1 byte, 8 or 4 dots per column
+endif
+elseif VIEWWINDOWWIDTH eq 30
 COLSHIFT equ 2				; 4 bytes, 8 pixels per column
 elseif VIEWWINDOWWIDTH eq 60
 COLSHIFT equ 1				; 2 bytes, 4 pixels per column
@@ -224,8 +246,14 @@ seg_textured	db ?
 seg_marks label word
 seg_markfloor	db ?
 seg_markceiling	db ?
+ifdef TANDY2000
+seg_floor		dw 6 dup (?)	; bytes of the color
+seg_ceiling		dw 6 dup (?)
+seg_flat		dw 6 dup (?)
+else
 seg_floor		dw ?, ?		; colors for the even and the odd rows
 seg_ceiling		dw ?, ?
+endif
 seg_texcol		dw ?
 seg_fracstep	dw ?
 seg_colormap	dw ?
@@ -273,6 +301,34 @@ blockaddress macro name, n
 endm
 
 
+ifdef TANDY2000
+; The color maps are here, because there's no room for them in DGROUP.
+	public _colormaps
+_colormaps label byte
+	db COLORMAPS_SIZE dup (?)
+
+
+; es = back buffer, bp = column, ds:si = source, cs:di = color map,
+; dx = frac, cx = fracstep, bh = 0
+texrow macro n
+	blocklabel tex, %n
+	mov bl, dh				; bl = hi byte of frac
+	shr bl, 1				; 0 <= bl <= 127
+	mov bl, [bx+si]			; bl = source[bl]
+plane = 0
+rept 3
+	mov al, cs:[bx+di+(n and 1)*COLORMAP_ODD+plane*COLORMAP_PLANE]
+if COLSHIFT eq 0
+	mov es:[bp+n*SCREENPITCH+plane*PLANEPITCH], al
+else
+	mov ah, al
+	mov es:[bp+n*SCREENPITCH+plane*PLANEPITCH], ax
+endif
+plane = plane + 1
+endm
+	add dx, cx
+endm
+else
 ; es = back buffer, bp = column, ds:si = source, ss:di = color map,
 ; dx = frac, cx = fracstep, bh = 0
 texrow macro n
@@ -296,6 +352,7 @@ endif
 endif
 	add dx, cx
 endm
+endif
 
 textured label near
 row = 0
@@ -315,6 +372,33 @@ row = row + 1
 endm
 
 
+ifdef TANDY2000
+; ds = back buffer, di = column
+; al, ah, cl = color, ch, dl, dh = color for odd rows, or for 2 bytes per column
+; ax, cx, dx = color, bx, bp, si = color for odd rows
+flatplanes macro n, r0, r1, r2
+	mov [di+n*SCREENPITCH], r0
+	mov [di+n*SCREENPITCH+PLANEPITCH], r1
+	mov [di+n*SCREENPITCH+PLANEPITCH*2], r2
+endm
+
+flatrow macro n
+	blocklabel flat, %n
+if n and 1
+if COLSHIFT eq 0
+	flatplanes n, ch, dl, dh
+else
+	flatplanes n, bx, bp, si
+endif
+else
+if COLSHIFT eq 0
+	flatplanes n, al, ah, cl
+else
+	flatplanes n, ax, cx, dx
+endif
+endif
+endm
+else
 ; ds = back buffer, di = column, ax = colors, cx = colors for odd rows
 flatrow macro n
 	blocklabel flat, %n
@@ -338,6 +422,7 @@ endif
 endif
 endif
 endm
+endif
 
 	assume ds:nothing
 row = 0
@@ -433,6 +518,109 @@ tex_nothing:
 R_DrawColumnSprite_ endp
 
 
+ifdef TANDY2000
+; Gets the bytes of a color ready for drawflat.
+;
+; input:
+;   si = color, an offset in _colormaps
+;   di = where to put the bytes: seg_floor, seg_ceiling or seg_flat
+;
+; Changes ax.
+loadflat proc near
+i = 0
+rept 6
+	mov al, cs:[si+i*COLORMAP_PLANE]
+if COLSHIFT eq 0
+	mov [di+i], al
+else
+	mov ah, al
+	mov [di+i*2], ax
+endif
+i = i + 1
+endm
+	ret
+loadflat endp
+
+
+; Draws rows ax to bx (ax <= bx) of a column in one color.
+;
+; input:
+;   si = color, filled in by loadflat
+;   di = column
+;
+; Changes ax, bx, bp and si.
+drawflat proc near
+	push cx
+	push dx
+	shl bx, 1
+	mov bp, cs:[bx+flattable+2]
+	mov byte ptr cs:[bp], OPCODE_RET
+	push bp
+	xchg bx, ax
+	shl bx, 1
+	mov bx, cs:[bx+flattable]
+	mov seg_entry, bx
+	mov ax, [si]
+	mov cx, [si+2]
+	mov dx, [si+4]
+if COLSHIFT
+	mov bx, [si+6]
+	mov bp, [si+8]
+	mov si, [si+10]
+endif
+	mov ds, _screenSegment
+	call word ptr ss:seg_entry
+	push ss
+	pop ds
+	pop bp
+	mov byte ptr cs:[bp], OPCODE_FLAT
+	pop dx
+	pop cx
+	ret
+drawflat endp
+
+
+; void R_DrawColumnFlat(uint8_t color, const draw_column_vars_t *dcvars)
+; The color is one of Doom's colors.
+;
+; input:
+;   al = color
+;   dx = dcvars
+
+	public R_DrawColumnFlat_
+R_DrawColumnFlat_ proc far
+	push bx
+	push si
+	push di
+	push bp
+	mov bx, dx
+	mov dx, [bx+DC_YH]
+	cmp dx, [bx+DC_YL]
+	jl flat_nothing
+
+	xor ah, ah
+	add ax, offset _colormaps
+	mov si, ax
+	mov di, offset DGROUP:seg_flat
+	call loadflat
+	mov si, di
+	mov di, [bx+DC_X]
+if COLSHIFT
+	shl di, COLSHIFT
+endif
+	mov ax, [bx+DC_YL]
+	mov bx, dx
+	call drawflat
+
+flat_nothing:
+	pop bp
+	pop di
+	pop si
+	pop bx
+	ret
+R_DrawColumnFlat_ endp
+
+else
 ; void R_DrawColumnFlat(uint8_t color, const draw_column_vars_t *dcvars)
 ;
 ; input:
@@ -481,6 +669,7 @@ flat_nothing:
 	pop bx
 	ret
 R_DrawColumnFlat_ endp
+endif
 
 
 ; Fills in a tier for renderloop.
@@ -536,6 +725,17 @@ endm
 
 ; Draws rows ax to bx (ax <= bx) of a floor or a ceiling.
 ; Changes ax and bx.
+ifdef TANDY2000
+flatcolumn macro colors
+	push si
+	push di
+	mov si, offset DGROUP:colors
+	mov di, seg_dest
+	call drawflat
+	pop di
+	pop si
+endm
+else
 flatcolumn macro colors
 	push si
 	push di
@@ -557,6 +757,7 @@ flatcolumn macro colors
 	pop di
 	pop si
 endm
+endif
 
 
 ; Draws the walls, the floor and the ceiling of a range of columns.
@@ -581,6 +782,14 @@ endif
 	shl ax, 1
 	mov seg_stopx2, ax
 
+ifdef TANDY2000
+	mov si, _floorplane_color
+	mov di, offset DGROUP:seg_floor
+	call loadflat
+	mov si, _ceilingplane_color
+	mov di, offset DGROUP:seg_ceiling
+	call loadflat
+else
 	mov al, byte ptr _floorplane_color
 	mov ah, al
 	mov seg_floor, ax
@@ -591,6 +800,7 @@ endif
 	mov seg_ceiling, ax
 	rol ax, 4
 	mov seg_ceiling+2, ax
+endif
 
 	; round up
 	mov ax, 0ffffh
@@ -1768,6 +1978,326 @@ modheight_ok:
 modheight endp
 
 
+ifdef TANDY2000
+; void V_DrawPost2(uint8_t __far* dest, const byte __far* source, uint16_t mask, uint16_t count, uint16_t oddrow)
+; Draws one post of a patch without scaling.
+;
+; input:
+;   es:di = dest
+;   dx:si = source
+;   bl = mask of the pixel
+;   cx = count, at least 1
+;   ax = 1 if the first row is an odd row, 0 if not
+
+	public V_DrawPost2_
+postrow macro odd
+	lodsb
+	mov bl, al
+plane = 0
+rept 3
+	mov al, cs:[bx+_colormaps+odd*COLORMAP_ODD+plane*COLORMAP_PLANE]
+	mov ah, es:[di+plane*PLANEPITCH]
+	xor al, ah
+	and al, dl
+	xor al, ah
+	mov es:[di+plane*PLANEPITCH], al
+plane = plane + 1
+endm
+	add di, SCREENPITCH
+	dec cx
+endm
+
+V_DrawPost2_ proc far
+	push ds
+	mov ds, dx
+	mov dl, bl
+	xor bh, bh
+	cld
+	shr ax, 1
+	jc post_odd
+
+post_even:
+	postrow 0
+	jz post_end
+post_odd:
+	postrow 1
+	jz post_end
+	jmp post_even
+
+post_end:
+	pop ds
+	ret
+V_DrawPost2_ endp
+
+
+; void V_ExpandDots(uint8_t __far* dest, const uint8_t __far* source, uint16_t length)
+; Makes two bytes of every byte: the left 4 dots twice, and the right 4 dots twice.
+; Both bytes come from a table.
+;
+; input:
+;   es:di = dest
+;   dx:si = source
+;   cx = length
+
+	even
+expanded_dots label word
+dots = 0
+rept 256
+	dw (((dots and 0fh) * 11h) shl 8) or ((dots shr 4) * 11h)
+	dots = dots + 1
+endm
+
+	public V_ExpandDots_
+V_ExpandDots_ proc far
+	push ds
+	mov ds, dx
+	cld
+expand_byte:
+	lodsb
+	mov bl, al
+	xor bh, bh
+	add bx, bx
+	mov ax, cs:expanded_dots[bx]
+	stosw
+	loop expand_byte
+	pop ds
+	ret
+V_ExpandDots_ endp
+
+
+VRAM_SEGMENT	equ 0e000h
+VRAMPITCH		equ 80		; bytes per line
+VRAMOFFSET		equ 40 * VRAMPITCH + 10
+DOTBYTES		equ 60		; bytes per line that are used
+PLANE_PORT		equ 01a0h
+PLANE_0			equ 31h		; show the graphics, write to plane 0
+
+; Copies 2 bytes of a plane from the back buffer to the frame buffer.
+copyword macro
+if VIEWWINDOWWIDTH eq 120
+	; the left 4 dots are in the first byte, the right 4 in the second one
+	lodsw
+	and ax, 0ff0h
+	or  al, ah
+	stosb
+	lodsw
+	and ax, 0ff0h
+	or  al, ah
+	stosb
+else
+	movsw
+endif
+endm
+
+
+; void I_CopyRows(uint8_t rows)
+; Copies the top rows of the back buffer to the screen. The planes are done row
+; by row, so there's no moment when they're of different frames.
+;
+; input:
+;   al = rows
+
+	public I_CopyRows_
+I_CopyRows_ proc far
+	push bx
+	push cx
+	push dx
+	push si
+	push di
+	push bp
+	push es
+
+	mov bl, al
+	cld
+	mov ax, VRAM_SEGMENT
+	mov es, ax
+	mov bp, _screenSegment
+	mov ds, bp
+	xor si, si
+	mov di, VRAMOFFSET
+	mov dx, PLANE_PORT
+
+copy_row:
+	mov bh, PLANE_0
+copy_plane:
+	mov al, bh
+	out dx, al
+if VIEWWINDOWWIDTH eq 120
+rept DOTBYTES / 2
+	copyword
+endm
+	; the second line is the same
+	push si
+	mov ax, es
+	mov ds, ax
+	lea si, [di-DOTBYTES]
+	add di, VRAMPITCH - DOTBYTES
+	mov cx, DOTBYTES / 2
+	rep movsw
+	mov ds, bp
+	pop si
+else
+	mov cx, DOTBYTES / 2
+	rep movsw
+	sub si, DOTBYTES
+	add di, VRAMPITCH - DOTBYTES
+	mov cx, DOTBYTES / 2
+	rep movsw
+endif
+	sub di, VRAMPITCH + DOTBYTES
+	; 31h, 32h, 34h
+	inc bh
+	cmp bh, PLANE_0 + 1
+	je copy_plane
+	inc bh
+	cmp bh, PLANE_0 + 3
+	je copy_plane
+
+	add di, VRAMPITCH * 2
+	dec bl
+	jnz copy_row
+
+	push ss
+	pop ds
+	pop es
+	pop bp
+	pop di
+	pop si
+	pop dx
+	pop cx
+	pop bx
+	ret
+I_CopyRows_ endp
+
+
+; void I_MeltColumn(uint16_t column, uint16_t src, uint16_t dest, uint16_t count)
+; Moves count rows of the screen down, from row src to row dest, and copies the
+; rows between them from the back buffer. A column is 16 dots wide.
+;
+; input:
+;   ax = column
+;   dx = src
+;   bx = dest
+;   cx = count
+
+_DATA segment
+melt_plane		db ?
+				db ?
+melt_from		dw ?		; last line to move
+melt_to			dw ?
+melt_lines		dw ?
+melt_source		dw ?		; new rows in the back buffer
+melt_dest		dw ?
+melt_rows		dw ?
+_DATA ends
+
+	public I_MeltColumn_
+I_MeltColumn_ proc far
+	push si
+	push di
+	push bp
+	push es
+
+	shl ax, 1
+	mov bp, ax					; bp = column in bytes
+	shl cx, 1
+	mov melt_lines, cx
+	mov melt_rows, bx
+	sub melt_rows, dx
+
+	; the last line of row n is n * 2 + 1
+	mov si, dx
+	shl si, 1
+	add si, cx
+	dec si
+	imul si, si, VRAMPITCH
+	add si, bp
+	add si, VRAMOFFSET
+	mov melt_from, si
+
+	mov di, bx
+	shl di, 1
+	add di, cx
+	dec di
+	imul di, di, VRAMPITCH
+	add di, bp
+	add di, VRAMOFFSET
+	mov melt_to, di
+
+	imul di, dx, VRAMPITCH * 2
+	add di, bp
+	add di, VRAMOFFSET
+	mov melt_dest, di
+
+	imul si, dx, SCREENPITCH
+	add si, bp
+if VIEWWINDOWWIDTH eq 120
+	add si, bp
+endif
+	mov melt_source, si
+
+	cld
+	mov ax, VRAM_SEGMENT
+	mov es, ax
+	mov melt_plane, PLANE_0
+
+melt_next_plane:
+	mov al, melt_plane
+	mov dx, PLANE_PORT
+	out dx, al
+
+	mov si, melt_from
+	mov di, melt_to
+	mov cx, melt_lines
+	jcxz melt_new
+melt_move:
+	mov ax, es:[si]
+	mov es:[di], ax
+	sub si, VRAMPITCH
+	sub di, VRAMPITCH
+	loop melt_move
+
+melt_new:
+	mov si, melt_source
+	mov di, melt_dest
+	mov cx, melt_rows
+	mov ds, _screenSegment
+melt_copy:
+	copyword
+	mov ax, es:[di-2]
+	mov es:[di+VRAMPITCH-2], ax
+	add di, VRAMPITCH * 2 - 2
+if VIEWWINDOWWIDTH eq 120
+	add si, SCREENPITCH - 4
+else
+	add si, SCREENPITCH - 2
+endif
+	loop melt_copy
+	push ss
+	pop ds
+
+	add melt_source, PLANEPITCH
+	; 31h, 32h, 34h
+	mov al, melt_plane
+	inc al
+	cmp al, PLANE_0 + 1
+	je melt_again
+	inc al
+	cmp al, PLANE_0 + 3
+	jne melt_end
+melt_again:
+	mov melt_plane, al
+	jmp melt_next_plane
+
+melt_end:
+	pop es
+	pop bp
+	pop di
+	pop si
+	ret
+I_MeltColumn_ endp
+
+else
 ; void V_DrawPost2(uint8_t __far* dest, const byte __far* source, uint16_t masks, uint16_t count, uint16_t oddrow)
 ; Draws one post of a patch without scaling. The pixels are pairs of colors.
 ;
@@ -1813,6 +2343,7 @@ post_end:
 	pop ds
 	ret
 V_DrawPost2_ endp
+endif
 
 IVMINDA_TEXT ends
 	end

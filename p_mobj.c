@@ -777,7 +777,7 @@ void P_MobjThinker (mobj_t __far* mobj)
 //Thinker function for stuff that doesn't need to do anything
 //interesting.
 //Just cycles through the states. Allows sprite animation to work.
-#if !defined MINDSET
+#if !defined MACHINE_80186
 static
 #endif
 void P_MobjBrainlessThinker(mobj_t __far* mobj)
@@ -1009,7 +1009,7 @@ static void P_SpawnPlayer(int16_t playerx, int16_t playery, int8_t playerangle)
 #define MTF_AMBUSH              8
 
 
-#if defined MINDSET
+#if defined MACHINE_80186
 boolean P_IsMapThingSpawned(const mapthing_t __far* mthing)
 {
     if (mthing->type == 1)

@@ -51,7 +51,7 @@ typedef struct {
 } los_t;
 
 
-#if !defined MINDSET
+#if !defined MACHINE_80186
 static
 #endif
 los_t los;
@@ -97,7 +97,7 @@ static uint16_t PUREFUNC P_InterceptVector2(const divline_t *v2, const divline_t
 }
 
 
-#if defined MINDSET
+#if defined MACHINE_80186
 // P_CrossSubsector and P_CrossBSPNode are in p_minda.asm, except for this
 
 //

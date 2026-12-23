@@ -128,7 +128,7 @@ int16_t PUREFUNC P_BoxOnLineSide(const fixed_t *tmbox, const line_t __far* ld)
 //
 // killough 5/3/98: reformatted, cleaned up
 
-#if defined MINDSET
+#if defined MACHINE_80186
 // in p_minda.asm
 int16_t PUREFUNC P_PointOnDivlineSide(fixed_t x, fixed_t y, const divline_t *line);
 #else
@@ -456,7 +456,7 @@ boolean P_BlockLinesIterator(int16_t x, int16_t y, boolean func(line_t __far*))
     return true;  // everything was checked
 }
 
-#if !defined MINDSET
+#if !defined MACHINE_80186
 //
 // P_BoxLinesIterator
 // Calls func for all the lines that cross _g_tmbbox, until it returns false.

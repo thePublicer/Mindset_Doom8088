@@ -73,6 +73,11 @@ static void tprintf(void)
 		msg = "        DOOM8088 System Startup        ";
 #endif
 
+#if defined TANDY2000
+	// The BIOS keeps using the colors of a character for the text after it
+	printf("%s", msg);
+	UNUSED(regs);
+#else
 	for (size_t i = 0; i < strlen(msg); )
 	{
 		regs.h.ah = 9;
@@ -86,6 +91,7 @@ static void tprintf(void)
 		regs.w.dx = ++i;
 		int86(0x10, &regs, &regs);
 	}
+#endif
 
 	printf("\n");
 }

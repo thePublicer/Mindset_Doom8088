@@ -52,11 +52,11 @@
 
 
 // The assembler code for the Mindset uses these too
-#if !defined MINDSET
+#if !defined MACHINE_80186
 static
 #endif
 mobj_t __far* tmthing;
-#if !defined MINDSET
+#if !defined MACHINE_80186
 static
 #endif
 fixed_t tmx, tmy;
@@ -387,7 +387,7 @@ static boolean PIT_CheckThing(mobj_t __far* thing)
 }
 
 
-#if defined MINDSET
+#if defined MACHINE_80186
 // in p_minda.asm
 boolean P_BoxThingsIterator(boolean func(mobj_t __far*));
 #else

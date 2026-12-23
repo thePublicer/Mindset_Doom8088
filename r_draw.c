@@ -80,7 +80,7 @@ typedef struct drawseg_s
 
 #define MAXDRAWSEGS   128
 
-#if defined MINDSET
+#if defined MACHINE_80186
 // used by R_StoreWallRange(), which is in i_vminda.asm
 #define WALL_STATIC
 #else
@@ -444,7 +444,7 @@ WALL_STATIC angle16_t viewangle16;
 WALL_STATIC byte solidcol[VIEWWINDOWWIDTH];
 
 WALL_STATIC const seg_t     __far* curline;
-#if !defined MINDSET
+#if !defined MACHINE_80186
 static side_t    __far* sidedef;
 #endif
 WALL_STATIC line_t    __far* linedef;
@@ -470,7 +470,7 @@ WALL_STATIC int16_t      rw_stopx;
 WALL_STATIC fixed_t  rw_scale;
 WALL_STATIC fixed_t  rw_scalestep;
 
-#if !defined MINDSET
+#if !defined MACHINE_80186
 static int32_t      worldtop;
 static int32_t      worldbottom;
 #endif
@@ -489,7 +489,9 @@ WALL_STATIC fixed_t  rw_midtexturemid;
 WALL_STATIC fixed_t  rw_toptexturemid;
 WALL_STATIC fixed_t  rw_bottomtexturemid;
 
+#if !defined TANDY2000
 const uint8_t fullcolormap[COLORMAP_SIZE * NUM_COLORMAPS];
+#endif
 const uint8_t* fixedcolormap;
 
 static int16_t extralight;                           // bumped light from gun blasts
@@ -522,7 +524,7 @@ WALL_STATIC fixed_t  pixlow;
 WALL_STATIC fixed_t  pixhighstep;
 WALL_STATIC fixed_t  pixlowstep;
 
-#if !defined MINDSET
+#if !defined MACHINE_80186
 static int32_t      worldhigh;
 static int32_t      worldlow;
 #endif
@@ -550,7 +552,7 @@ static const uint16_t PSPRITEYFRACSTEP = (FRACUNIT * SCREENHEIGHT_VGA / (VIEWWIN
 static const angle16_t clipangle = 0x2008; // = xtoviewangleTable[0]
 
 
-#if defined MINDSET
+#if defined MACHINE_80186
 // FixedMul, FixedMulAngle and FixedMul3216 are in m_fixwc.asm
 #define FixedMul3232 FixedMul
 #else
@@ -714,7 +716,7 @@ static PUREFUNC int16_t R_PointOnSide(fixed_t x, fixed_t y, const mapnode_t __fa
 // R_PointInSubsector
 //
 
-#if !defined MINDSET
+#if !defined MACHINE_80186
 // The Mindset version is in p_minda.asm
 subsector_t __far* R_PointInSubsector(fixed_t x, fixed_t y)
 {
@@ -1065,7 +1067,9 @@ static void R_DrawMaskedColumn(R_DrawColumn_f colfunc, draw_column_vars_t *dcvar
 //
 void R_InitColormaps(void)
 {
+#if !defined TANDY2000	// see I_ReloadPalette()
 	W_ReadLumpByNum(W_GetNumForName("COLORMAP"), (uint8_t __far*)fullcolormap);
+#endif
 }
 
 
@@ -1939,7 +1943,7 @@ WALL_STATIC void R_DrawSegTextureColumn(const texture_t __far* tex, int16_t text
 // CALLED: CORE LOOPING ROUTINE.
 //
 
-#if defined MINDSET
+#if defined MACHINE_80186
 void R_StoreWallRange(const int16_t start, const int16_t stop);
 #else
 static void R_RenderSegLoop(int16_t rw_x, boolean segtextured, boolean markfloor, boolean markceiling)
@@ -2141,7 +2145,7 @@ static void R_RenderSegLoop(int16_t rw_x, boolean segtextured, boolean markfloor
 }
 #endif
 
-#if !defined MINDSET
+#if !defined MACHINE_80186
 static boolean R_CheckOpenings(const int16_t start)
 {
     int16_t pos = lastopening - openings;
@@ -2171,7 +2175,7 @@ static void R_ClearOpenings(void)
 }
 
 
-#if !defined MINDSET
+#if !defined MACHINE_80186
 /* CPhipps -
  * Mod - returns a % b, guaranteeing 0 <= a < b
  * (notice that the C standard for % does not guarantee this)
