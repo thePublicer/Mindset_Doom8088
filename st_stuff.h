@@ -61,6 +61,10 @@ void ST_doRefresh(void);
 
 boolean ST_NeedUpdate(void);
 
+#if defined TANDY2000
+boolean ST_RefreshFace(void);
+#endif
+
 // Called when the console player is spawned on each level.
 void ST_Start(void);
 

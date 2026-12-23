@@ -151,9 +151,9 @@ void HU_Start(void)
 // Draws a hu_textline_t widget
 //
 // Passed the hu_textline_t and flag whether to draw a cursor
-// Returns nothing
+// Returns the width in pixels
 //
-static void HUlib_drawTextLine(hu_textline_t* textline)
+static int16_t HUlib_drawTextLine(hu_textline_t* textline)
 {
 	const int16_t y = textline->y;
 
@@ -183,7 +183,19 @@ static void HUlib_drawTextLine(hu_textline_t* textline)
 				break;
 		}
 	}
+
+	return x;
 }
+
+
+#if defined TANDY2000
+static boolean message_changed;
+
+static int16_t HU_DrawMessage(void)
+{
+	return HUlib_drawTextLine(&w_message);
+}
+#endif
 
 
 //
@@ -204,7 +216,20 @@ void HU_Drawer(void)
 
     if (message_on)
     {
+#if defined TANDY2000
+        // The dots of the letters depend on the gamma correction
+        static uint16_t message_gamma;
+        if (message_gamma != _g_gamma)
+        {
+            message_gamma = _g_gamma;
+            message_changed = true;
+        }
+
+        V_DrawMessage(HU_DrawMessage, message_changed);
+        message_changed = false;
+#else
         HUlib_drawTextLine(&w_message);
+#endif
     }
 }
 
@@ -244,6 +269,9 @@ void HU_Ticker(void)
 
 			// clear the message to avoid posting multiple times
 			plr->message = NULL;
+#if defined TANDY2000
+			message_changed = true;
+#endif
 			// note a message is displayed
 			message_on = true;
 			// start the message persistence counter

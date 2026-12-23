@@ -43,6 +43,7 @@
 #include "i_system.h"
 #include "w_wad.h"
 #include "st_stuff.h"
+#include "v_video.h"
 #include "r_main.h"
 #include "am_map.h"
 #include "s_sound.h"
@@ -695,6 +696,31 @@ boolean ST_NeedUpdate(void)
 
     return false;
 }
+
+
+#if defined TANDY2000
+// The face changes the most often. If it's the only thing that has changed,
+// this draws just the face and the background behind it.
+// Returns false if everything has to be drawn.
+boolean ST_RefreshFace(void)
+{
+	const int16_t oldinum = w_faces.oldinum;
+
+	if (oldinum == -1 || oldinum == *w_faces.inum)
+		return false;
+
+	w_faces.oldinum = *w_faces.inum;
+	boolean others = ST_NeedUpdate();
+	w_faces.oldinum = oldinum;
+
+	// No face is wider than this, and nothing else is in this part
+	if (others || !V_DrawRawPart(statusbarnum, ST_Y, ST_FACESX, 32))
+		return false;
+
+	STlib_updateMultIcon(&w_faces);
+	return true;
+}
+#endif
 
 
 //

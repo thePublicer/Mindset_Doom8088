@@ -33,7 +33,9 @@
  *      the effective resolutions of 30x128 and 60x128, a plane has a bit per
  *      dot there too, so a column is one or two bytes wide. For 120x128 a
  *      column is only 4 dots wide. So that it's still a byte, every byte has
- *      the same 4 dots twice. I_CopyRows() puts two of them together.
+ *      the same 4 dots twice. A row of a plane starts with the 60 bytes of the
+ *      even columns, and then come those of the odd columns. I_CopyRows() puts
+ *      them together.
  *
  *-----------------------------------------------------------------------------*/
 
@@ -62,7 +64,6 @@
 #define PLANEPITCH	DOTBYTES
 #endif
 #define SCREENPITCH	(PLANEPITCH * NUMPLANES)	// bytes per row of the back buffer
-#define COLUMNBYTES	(PLANEPITCH / VIEWWINDOWWIDTH)
 
 #define VRAM_SEGMENT	0xe000
 #define VRAMPITCH		80						// bytes per line
@@ -90,10 +91,9 @@ void V_DrawPost2(uint8_t __far* dest, const byte __far* source, uint16_t mask, u
 	modify [ax bx cx dx si di]
 
 
-// Every 4 dots become a byte. Also works if source is the second half of dest.
-void V_ExpandDots(uint8_t __far* dest, const uint8_t __far* source, uint16_t length);
-#pragma aux V_ExpandDots					\
-	parm [es di] [dx si] [cx]				\
+void V_DrawOverlay(uint16_t dest, uint16_t bits, uint16_t words);
+#pragma aux V_DrawOverlay					\
+	parm [di] [si] [ax]						\
 	modify [ax bx cx dx si di]
 
 
@@ -102,6 +102,23 @@ static uint8_t __far* _s_screen;
 
 // also used by i_vminda.asm
 uint16_t screenSegment;
+
+// Behind the screen are 16 bytes for the stack of runtex in i_vminda.asm and
+// the message of V_DrawMessage(), twice.
+#define MESSAGEROWS		8
+#define MESSAGEOFFSET	(SCREENPITCH * SCREENHEIGHT + 16)
+#if VIEWWINDOWWIDTH == 120
+// The message doesn't have the dots twice, so the second version fits next to it
+#define MESSAGEWHITE	DOTBYTES
+#define MESSAGESIZE		(MESSAGEROWS * SCREENPITCH)
+#else
+#define MESSAGEWHITE	(MESSAGEROWS * SCREENPITCH)
+#define MESSAGESIZE		(2 * MESSAGEROWS * SCREENPITCH)
+#endif
+#define BACKBUFFERSIZE	(MESSAGEOFFSET + MESSAGESIZE)
+
+// Is V_DrawMessage() drawing the message behind the screen?
+static boolean drawingMessage;
 
 
 #define NUMPALETTES	14
@@ -148,10 +165,10 @@ void I_InitGraphicsHardwareSpecificCode(void)
 	W_ReadLumpByNum(W_GetNumForName("PLAYPAL"), palettes);
 	I_ReloadPalette();
 
-	_s_screen = Z_MallocStatic(SCREENPITCH * SCREENHEIGHT);
+	_s_screen = Z_MallocStatic(BACKBUFFERSIZE);
 	screenSegment = D_FP_SEG(_s_screen) + (D_FP_OFF(_s_screen) >> 4);
 	_s_screen = D_MK_FP(screenSegment, 0);
-	_fmemset(_s_screen, 0, SCREENPITCH * SCREENHEIGHT);
+	_fmemset(_s_screen, 0, BACKBUFFERSIZE);
 
 	for (int8_t plane = 0; plane < NUMPLANES; plane++)
 		_fmemset(I_SelectPlane(plane), 0, VRAMSIZE);
@@ -206,75 +223,7 @@ void I_FinishUpdate(void)
 }
 
 
-// R_DrawColumnSprite, R_DrawColumnWall and R_DrawColumnFlat are in i_vminda.asm
-
-
-#define FUZZOFF 1
-#define FUZZTABLE 50
-
-static const int8_t fuzzoffset[FUZZTABLE] =
-{
-	FUZZOFF,-FUZZOFF,FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,
-	FUZZOFF,FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,
-	FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,-FUZZOFF,-FUZZOFF,-FUZZOFF,
-	FUZZOFF,-FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,
-	FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,-FUZZOFF,FUZZOFF,
-	FUZZOFF,-FUZZOFF,-FUZZOFF,-FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,
-	FUZZOFF,FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,FUZZOFF
-};
-
-//
-// Framebuffer postprocessing.
-// Creates a fuzzy image by copying pixels
-//  from adjacent ones above and below,
-//  with half of the dots black.
-//
-void R_DrawFuzzColumn(const draw_column_vars_t *dcvars)
-{
-	int16_t dc_yl = dcvars->yl;
-	int16_t dc_yh = dcvars->yh;
-
-	// Adjust borders. Low...
-	if (dc_yl <= 0)
-		dc_yl = 1;
-
-	// .. and high.
-	if (dc_yh >= VIEWWINDOWHEIGHT - 1)
-		dc_yh = VIEWWINDOWHEIGHT - 2;
-
-	int16_t count = (dc_yh - dc_yl) + 1;
-
-	// Zero length, column does not exceed a pixel.
-	if (count <= 0)
-		return;
-
-	uint8_t __far* dest = _s_screen + (dc_yl * SCREENPITCH) + (dcvars->x * COLUMNBYTES);
-	uint8_t mask = (dc_yl & 1) ? 0x33 : 0xcc;
-
-	static int16_t fuzzpos = 0;
-
-	do
-	{
-		const uint8_t __far* source = fuzzoffset[fuzzpos] > 0 ? dest + SCREENPITCH : dest - SCREENPITCH;
-
-		for (int8_t plane = 0; plane < NUMPLANES; plane++)
-		{
-			uint8_t dots = *source & mask;
-			for (uint8_t i = 0; i < COLUMNBYTES; i++)
-				dest[i] = dots;
-
-			source += PLANEPITCH;
-			dest   += PLANEPITCH;
-		}
-
-		mask = ~mask;
-
-		fuzzpos++;
-		if (fuzzpos >= FUZZTABLE)
-			fuzzpos = 0;
-
-	} while(--count);
-}
+// R_DrawColumnSprite, R_DrawColumnWall, R_DrawColumnFlat and R_DrawFuzzColumn are in i_vminda.asm
 
 
 //
@@ -300,7 +249,7 @@ void V_ShutdownDrawLine(void)
 
 // The byte of a pixel in a row of a plane, and the pixel's bits in that byte
 #if VIEWWINDOWWIDTH == 120
-#define V_PixelOffset(x)	((x) >> 1)
+#define V_PixelOffset(x)	(((x) >> 2) + (((x) & 2) ? DOTBYTES : 0))
 #define V_PixelMask(x)		(((x) & 1) ? 0x33 : 0xcc)
 #else
 #define V_PixelOffset(x)	((x) >> 2)
@@ -373,10 +322,9 @@ void V_DrawLine(int16_t x0, int16_t y0, int16_t x1, int16_t y1, uint8_t color)
 //
 static void V_CopyDots(uint8_t __far* dest, const uint8_t __far* source, uint16_t length)
 {
-#if VIEWWINDOWWIDTH == 120
-	V_ExpandDots(dest, source, length);
-#else
 	_fmemcpy(dest, source, length);
+#if VIEWWINDOWWIDTH == 120
+	_fmemcpy(dest + DOTBYTES, source, length);
 #endif
 }
 
@@ -407,7 +355,7 @@ void V_DrawBackground(int16_t backgroundnum)
 				if (DOTBYTES - x < 16)
 					len = DOTBYTES - x;
 
-				V_CopyDots(&d[x * (PLANEPITCH / DOTBYTES)], s, len);
+				V_CopyDots(&d[x], s, len);
 			}
 
 			s += 16;
@@ -426,31 +374,78 @@ void V_DrawRaw(int16_t num, uint16_t offset)
 
 	const uint8_t __far* lump = W_TryGetLumpByNum(num);
 
+#if VIEWWINDOWWIDTH == 120
+	// The picture gets twice as big, so there's room for it in the second half
+	uint16_t length = W_LumpLength(num);
+	const uint8_t __far* source = lump;
+	if (source == NULL)
+	{
+		W_ReadLumpByNum(num, dest + length);
+		source = dest + length;
+	}
+
+	// The last part of dest is written after it has been read
+	for (uint16_t i = 0; i < length; i += DOTBYTES)
+	{
+		uint8_t row[DOTBYTES];
+		_fmemcpy(row, source + i, DOTBYTES);
+		V_CopyDots(dest + i * 2, row, DOTBYTES);
+	}
+
+	if (lump != NULL)
+		Z_ChangeTagToCache(lump);
+#else
 	if (lump != NULL)
 	{
 		V_CopyDots(dest, lump, W_LumpLength(num));
 		Z_ChangeTagToCache(lump);
 	}
 	else
-	{
-#if VIEWWINDOWWIDTH == 120
-		// The picture gets twice as big, so there's room for it in the second half
-		uint16_t length = W_LumpLength(num);
-		W_ReadLumpByNum(num, dest + length);
-		V_CopyDots(dest, dest + length, length);
-#else
 		W_ReadLumpByNum(num, dest);
 #endif
+}
+
+
+//
+// Draws columns x to x + width - 1 of a raw picture, both have to be multiples
+// of 4. Returns false if the picture isn't in memory.
+//
+boolean V_DrawRawPart(int16_t num, int16_t y, int16_t x, int16_t width)
+{
+	const uint8_t __far* lump = W_TryGetLumpByNum(num);
+	if (lump == NULL)
+		return false;
+
+	const uint8_t __far* source = lump + x / 4;
+	uint8_t __far* dest = &_s_screen[y * SCREENPITCH + x / 4];
+
+	for (uint16_t i = W_LumpLength(num) / DOTBYTES; i > 0; i--)
+	{
+		V_CopyDots(dest, source, width / 4);
+		source += DOTBYTES;
+		dest   += PLANEPITCH;
 	}
+
+	Z_ChangeTagToCache(lump);
+	return true;
 }
 
 
 void ST_Drawer(void)
 {
-	if (ST_NeedUpdate())
-		ST_doRefresh();
-	else
+	static boolean covered;
+
+	if (!ST_NeedUpdate())
 		drawStatusBar = false;
+	else if (covered || !ST_RefreshFace())
+	{
+		ST_doRefresh();
+		covered = false;
+	}
+
+	// A menu may be drawn over the status bar
+	if (_g_menuactive)
+		covered = true;
 }
 
 
@@ -484,6 +479,13 @@ void V_DrawPatchNotScaled(int16_t x, int16_t y, const patch_t __far* patch)
 
 	for (int16_t col = 0; col < width; col++, x++)
 	{
+#if VIEWWINDOWWIDTH == 120
+		const uint16_t offset = drawingMessage ? x >> 2 : V_PixelOffset(x);
+		const uint8_t  mask   = drawingMessage ? 0xc0 >> ((x & 3) << 1) : V_PixelMask(x);
+#else
+		const uint16_t offset = V_PixelOffset(x);
+		const uint8_t  mask   = V_PixelMask(x);
+#endif
 		const column_t __far* column = (const column_t __far*)((const byte __far*)patch + (uint16_t)patch->columnofs[col]);
 
 		// step through the posts in a column
@@ -493,12 +495,52 @@ void V_DrawPatchNotScaled(int16_t x, int16_t y, const patch_t __far* patch)
 			if (length)
 			{
 				int16_t dy = y + column->topdelta;
-				V_DrawPost2(&_s_screen[dy * SCREENPITCH + V_PixelOffset(x)], (const byte __far*)column + 3, V_PixelMask(x), length, dy & 1);
+				V_DrawPost2(&_s_screen[dy * SCREENPITCH + offset], (const byte __far*)column + 3, mask, length, dy & 1);
 			}
 
 			column = (const column_t __far*)((const byte __far*)column + length + 4);
 		}
 	}
+}
+
+
+//
+// Draws the message at the top of the screen. That takes long, so it's drawn
+// twice behind the screen: on black and on white. Dots that are black on black
+// and white on white are not part of the message. Then it's a matter of
+// screen = (screen & white) | black.
+//
+void V_DrawMessage(int16_t (*drawtext)(void), boolean changed)
+{
+	static uint16_t words;
+
+	if (changed)
+	{
+		uint8_t __far* screen = _s_screen;
+
+		drawingMessage = true;
+
+		_s_screen = screen + MESSAGEOFFSET;
+		_fmemset(_s_screen, 0x00, MESSAGESIZE);
+		drawtext();
+
+		_s_screen += MESSAGEWHITE;
+#if VIEWWINDOWWIDTH == 120
+		for (uint16_t i = 0; i < MESSAGESIZE; i += PLANEPITCH)
+			_fmemset(_s_screen + i, 0xff, DOTBYTES);
+#else
+		_fmemset(_s_screen, 0xff, MESSAGEROWS * SCREENPITCH);
+#endif
+		int16_t width = drawtext();
+
+		_s_screen = screen;
+		drawingMessage = false;
+		if (width > SCREENWIDTH)
+			width = SCREENWIDTH;
+		words = (((width - 1) >> 2) + 2) / 2;
+	}
+
+	V_DrawOverlay(0, MESSAGEOFFSET, words);
 }
 
 

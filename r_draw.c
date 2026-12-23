@@ -87,6 +87,13 @@ typedef struct drawseg_s
 #define WALL_STATIC static
 #endif
 
+#if defined TANDY2000
+// i_vminda.asm draws the columns of sprites and uses their variables
+#define SPRITE_STATIC
+#else
+#define SPRITE_STATIC static
+#endif
+
 WALL_STATIC drawseg_t _s_drawsegs[MAXDRAWSEGS];
 
 
@@ -497,10 +504,10 @@ const uint8_t* fixedcolormap;
 static int16_t extralight;                           // bumped light from gun blasts
 
 
-static int16_t   *mfloorclip;   // dropoff overflow
-static int16_t   *mceilingclip; // dropoff overflow
-static fixed_t spryscale;
-static fixed_t sprtopscreen;
+SPRITE_STATIC int16_t   *mfloorclip;   // dropoff overflow
+SPRITE_STATIC int16_t   *mceilingclip; // dropoff overflow
+SPRITE_STATIC fixed_t spryscale;
+SPRITE_STATIC fixed_t sprtopscreen;
 
 WALL_STATIC angle16_t  rw_centerangle;
 WALL_STATIC int16_t  rw_offset;
@@ -763,6 +770,17 @@ static CONSTFUNC int16_t SlopeDiv(uint32_t num, uint32_t den)
 }
 
 
+#if defined TANDY2000
+// Only called with n <= d and d != 0, so the result is never more than SLOPERANGE
+int16_t SlopeDiv16(uint16_t n, uint16_t d);
+#pragma aux SlopeDiv16 =	\
+	"mov dx, 2048"			\
+	"mul dx"				\
+	"div bx"				\
+	parm [ax] [bx]			\
+	value [ax]				\
+	modify exact [ax dx]
+#else
 static CONSTFUNC int16_t SlopeDiv16(uint16_t n, uint16_t d)
 {
 	if (d == 0)
@@ -772,6 +790,7 @@ static CONSTFUNC int16_t SlopeDiv16(uint16_t n, uint16_t d)
 
 	return (ans <= SLOPERANGE) ? ans : SLOPERANGE;
 }
+#endif
 
 
 //
@@ -1019,6 +1038,14 @@ const uint8_t* R_LoadColorMap(int16_t lightlevel)
 
 typedef void (*R_DrawColumn_f)(const draw_column_vars_t *dcvars);
 
+#if defined TANDY2000
+// In i_vminda.asm. The same as R_DrawMaskedColumn(R_DrawColumnSprite, dcvars, column)
+void R_DrawMaskedColumnSprite(const draw_column_vars_t *dcvars, const column_t __far* column);
+#pragma aux R_DrawMaskedColumnSprite	\
+	parm [bx] [es si]					\
+	modify exact [ax bx cx dx si di]
+#endif
+
 static void R_DrawMaskedColumn(R_DrawColumn_f colfunc, draw_column_vars_t *dcvars, const column_t __far* column)
 {
     const fixed_t basetexturemid = dcvars->texturemid;
@@ -1136,6 +1163,11 @@ static void R_DrawVisSprite(const vissprite_t *vis)
     while (dcvars.x < VIEWWINDOWWIDTH)
     {
         const column_t __far* column = (const column_t __far*) ((const byte __far*)patch + (uint16_t)patch->columnofs[frac >> FRACBITS]);
+#if defined TANDY2000
+        if (dcvars.colormap)
+            R_DrawMaskedColumnSprite(&dcvars, column);
+        else
+#endif
         R_DrawMaskedColumn(colfunc, &dcvars, column);
 
         frac += vis->xiscale;
@@ -1249,7 +1281,11 @@ static void R_RenderMaskedSegRange(const drawseg_t *ds, int16_t x1, int16_t x2)
 			// draw the texture
 			const column_t __far* column = (const column_t __far*) ((const byte __far*)patch + (uint16_t)patch->columnofs[xc]);
 
+#if defined TANDY2000
+			R_DrawMaskedColumnSprite(&dcvars, column);
+#else
 			R_DrawMaskedColumn(R_DrawColumnWall, &dcvars, column);
+#endif
 			maskedtexturecol[dcvars.x] = SHRT_MAX; // dropoff overflow
 		}
 	}
@@ -2615,6 +2651,37 @@ static void R_ClipWallSegment(int16_t first, int16_t last, const boolean solid)
 // R_ClearClipSegs
 //
 
+#if defined TANDY2000
+// Returns dx1 * dy2 - dy1 * dx2 < FRACUNIT
+boolean R_IsClockwise(int16_t dx1, int16_t dy2, int16_t dy1, int16_t dx2);
+#pragma aux R_IsClockwise =	\
+	"imul dx"				\
+	"xchg ax, bx"			\
+	"mov  si, dx"			\
+	"imul cx"				\
+	"sub  bx, ax"			\
+	"sbb  si, dx"			\
+	"mov  ax, si"			\
+	"dec  ax"				\
+	"rol  ax, 1"			\
+	"and  al, 1"			\
+	parm [ax] [dx] [bx] [cx]	\
+	value [al]				\
+	modify exact [ax bx dx si]
+
+
+// Close to the line, it may also return true for the back side. R_AddLine() uses
+// rounded angles, so it doesn't always agree with this then.
+static boolean R_IsFrontSide(const seg_t __far* line)
+{
+    const int16_t x = viewx >> FRACBITS;
+    const int16_t y = viewy >> FRACBITS;
+
+    return R_IsClockwise(line->v1.x - x, line->v2.y - y, line->v1.y - y, line->v2.x - x);
+}
+#endif
+
+
 //
 // R_AddLine
 // Clips the given segment
@@ -2623,6 +2690,12 @@ static void R_ClipWallSegment(int16_t first, int16_t last, const boolean solid)
 
 static void R_AddLine(const seg_t __far* line)
 {
+#if defined TANDY2000
+    // Skip the back side of a line, without the two divisions of the angles
+    if (!R_IsFrontSide(line))
+        return;
+#endif
+
     curline = line;
 
     angle16_t angle1 = R_PointToAngle16(line->v1.x, line->v1.y);

@@ -43,11 +43,18 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
    Global variables
 ---------------------------------------------------------------------*/
 
+#if defined TANDY2000
+// The rates are never more than 10 ms, so 16 bits are enough
+typedef uint16_t rate_t;
+#else
+typedef int32_t rate_t;
+#endif
+
 typedef struct
 {
 	void				(*taskService)(void);
-	int32_t				rate;
-	volatile int32_t	count;
+	rate_t				rate;
+	volatile rate_t		count;
 	boolean				active;
 } task_t;
 
@@ -55,7 +62,11 @@ typedef struct
 #define TIMERINT 8
 
 #define MAX_TASKS 2
+#if defined TANDY2000
+#define MAX_SERVICE_RATE 0xffffU
+#else
 #define MAX_SERVICE_RATE 0x10000L
+#endif
 
 #if defined MINDSET
 // The Mindset has the 80186's timers and interrupt controller instead of an
@@ -90,8 +101,8 @@ static void __interrupt __far (*OldInt8)(void);
 #endif
 
 
-static volatile int32_t taskServiceRate  = MAX_SERVICE_RATE;
-static volatile int32_t taskServiceCount = 0;
+static volatile rate_t taskServiceRate  = MAX_SERVICE_RATE;
+static volatile rate_t taskServiceCount = 0;
 
 static boolean isTS_Installed = false;
 
@@ -132,7 +143,7 @@ static void TS_SetClockSpeed(int32_t speed)
 	else
 		taskServiceRate = TANDY2000_BIOS_RATE;
 
-	outpw(TIMER0_MAXCOUNT_A, taskServiceRate * TANDY2000_BIOS_COUNT / TANDY2000_BIOS_RATE);
+	outpw(TIMER0_MAXCOUNT_A, (int32_t)taskServiceRate * TANDY2000_BIOS_COUNT / TANDY2000_BIOS_RATE);
 	outpw(TIMER0_COUNT, 0);
 #else
 	if (0 < speed && speed < MAX_SERVICE_RATE)

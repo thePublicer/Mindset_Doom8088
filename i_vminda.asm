@@ -35,10 +35,12 @@
 ifdef TANDY2000
 if VIEWWINDOWWIDTH eq 120
 PLANEPITCH		equ 120		; bytes per row of a plane in the back buffer
+ODDCOLUMNS		equ 60		; from the even columns to the odd ones
 else
 PLANEPITCH		equ 60
 endif
 SCREENPITCH		equ PLANEPITCH * 3
+DOTBYTES		equ 60		; bytes per line of the screen that are used
 COLORMAP_PLANE	equ 256		; from one byte of a color to the next one
 COLORMAP_ODD	equ 768
 COLORMAPS_SIZE	equ 17 * 1536
@@ -66,6 +68,7 @@ else
 endif
 
 OPCODE_RET		equ 0c3h
+OPCODE_PAIR		equ 089h	; mov [], r16
 OPCODE_MOV_R8	equ 08ah	; mov bl, dh
 if COLSHIFT eq 0
 OPCODE_FLAT		equ 088h	; mov [], r8
@@ -156,6 +159,26 @@ KIND_SIMPLE		equ 0		; one patch
 KIND_PATCHES	equ 1		; more patches next to each other
 KIND_OVERLAPPED	equ 2		; overlapping patches
 
+; Turns a column into the offset of its first byte in the back buffer.
+columnoffset macro reg
+	local even_column
+ifdef TANDY2000
+if VIEWWINDOWWIDTH eq 120
+	shr reg, 1
+	jnc even_column
+	add reg, ODDCOLUMNS
+even_column:
+elseif COLSHIFT
+	shl reg, COLSHIFT
+endif
+else
+if COLSHIFT
+	shl reg, COLSHIFT
+endif
+endif
+endm
+
+
 DGROUP group _DATA
 _DATA segment word public 'DATA'
 	extrn _screenSegment:word
@@ -216,6 +239,13 @@ _DATA segment word public 'DATA'
 	; p_setup.c
 	extrn __g_sides:word
 
+ifdef TANDY2000
+	extrn _spryscale:word
+	extrn _sprtopscreen:word
+	extrn _mfloorclip:word
+	extrn _mceilingclip:word
+endif
+
 	; tables.c
 	extrn _xtoviewangleTable:word
 
@@ -247,9 +277,30 @@ seg_marks label word
 seg_markfloor	db ?
 seg_markceiling	db ?
 ifdef TANDY2000
-seg_floor		dw 6 dup (?)	; bytes of the color
-seg_ceiling		dw 6 dup (?)
-seg_flat		dw 6 dup (?)
+; six words for the bytes of the color, twice, and six bytes
+seg_floor		dw 9 dup (?)
+seg_ceiling		dw 9 dup (?)
+seg_flat		dw 9 dup (?)
+FLATBYTES		equ 12
+
+if COLSHIFT eq 0
+; Parts of floors and ceilings that wait for the column next to it, so they can
+; be drawn together, see flatpair.
+pend struc
+pend_dest		dw ?		; -1 if there's nothing
+pend_top		dw ?
+pend_bottom		dw ?
+pend ends
+
+if VIEWWINDOWWIDTH eq 120
+floor_pend		pend 2 dup (<-1, 0, 0>)	; for the even and the odd columns
+ceiling_pend	pend 2 dup (<-1, 0, 0>)
+else
+floor_pend		pend <-1, 0, 0>
+ceiling_pend	pend <-1, 0, 0>
+endif
+pair_colors		dw ?
+endif
 else
 seg_floor		dw ?, ?		; colors for the even and the odd rows
 seg_ceiling		dw ?, ?
@@ -308,21 +359,21 @@ _colormaps label byte
 	db COLORMAPS_SIZE dup (?)
 
 
-; es = back buffer, bp = column, ds:si = source, cs:di = color map,
+; ss = back buffer, bp = column, es:si = source, ds:di = color map (ds = cs),
 ; dx = frac, cx = fracstep, bh = 0
 texrow macro n
 	blocklabel tex, %n
 	mov bl, dh				; bl = hi byte of frac
 	shr bl, 1				; 0 <= bl <= 127
-	mov bl, [bx+si]			; bl = source[bl]
+	mov bl, es:[bx+si]		; bl = source[bl]
 plane = 0
 rept 3
-	mov al, cs:[bx+di+(n and 1)*COLORMAP_ODD+plane*COLORMAP_PLANE]
+	mov al, [bx+di+(n and 1)*COLORMAP_ODD+plane*COLORMAP_PLANE]
 if COLSHIFT eq 0
-	mov es:[bp+n*SCREENPITCH+plane*PLANEPITCH], al
+	mov [bp+n*SCREENPITCH+plane*PLANEPITCH], al
 else
 	mov ah, al
-	mov es:[bp+n*SCREENPITCH+plane*PLANEPITCH], ax
+	mov [bp+n*SCREENPITCH+plane*PLANEPITCH], ax
 endif
 plane = plane + 1
 endm
@@ -364,6 +415,41 @@ endm
 	ret
 	even
 
+ifdef TANDY2000
+; Draws rows of a texture, with the stack segment as the back buffer, because
+; bp uses that without a prefix. Interrupts have to wait until it's done, but
+; that's 2 ms at most. The stack is a few bytes behind the screen, see
+; I_InitGraphicsHardwareSpecificCode in i_vt2000.c.
+;
+; input:
+;   ax = address of the first row
+;   the registers of texrow, but not ds, ss and bh
+;
+; Changes ax, bx and dx.
+SCREENSTACK		equ SCREENPITCH * 160 + 16
+
+tex_sp			dw ?
+
+runtex macro
+	local tex_done
+	xor bx, bx
+	cli
+	mov cs:tex_sp, sp
+	mov ss, _screenSegment
+	mov sp, SCREENSTACK
+	push cs
+	pop ds
+	push offset tex_done
+	jmp ax
+tex_done:
+	mov ax, seg DGROUP
+	mov ss, ax
+	mov sp, cs:tex_sp
+	mov ds, ax
+	sti
+endm
+endif
+
 textable label word
 row = 0
 rept VIEWHEIGHT + 1
@@ -396,6 +482,16 @@ if COLSHIFT eq 0
 else
 	flatplanes n, ax, cx, dx
 endif
+endif
+endm
+
+; the same for two bytes
+pairrow macro n
+	blocklabel pair, %n
+if n and 1
+	flatplanes n, bx, bp, si
+else
+	flatplanes n, ax, cx, dx
 endif
 endm
 else
@@ -441,6 +537,28 @@ rept VIEWHEIGHT + 1
 	blockaddress flat, %row
 row = row + 1
 endm
+
+ifdef TANDY2000
+if COLSHIFT eq 0
+	assume ds:nothing
+row = 0
+rept VIEWHEIGHT
+	pairrow %row
+row = row + 1
+endm
+	blocklabel pair, %row
+	ret
+	even
+	assume ds:DGROUP
+
+pairtable label word
+row = 0
+rept VIEWHEIGHT + 1
+	blockaddress pair, %row
+row = row + 1
+endm
+endif
+endif
 
 
 ; void R_DrawColumnSprite(const draw_column_vars_t *dcvars)
@@ -491,10 +609,13 @@ R_DrawColumnSprite_ proc far
 	add dx, bp
 
 	mov bp, [bx+DC_X]
-if COLSHIFT
-	shl bp, COLSHIFT
-endif
+	columnoffset bp
 	mov di, [bx+DC_COLORMAP]
+ifdef TANDY2000
+	les si, dword ptr [bx+DC_SOURCE]
+	pop ax
+	runtex
+else
 	mov es, _screenSegment
 	lds si, dword ptr [bx+DC_SOURCE]
 	pop ax
@@ -503,6 +624,7 @@ endif
 
 	push ss
 	pop ds
+endif
 	pop si
 	mov byte ptr cs:[si], OPCODE_MOV_R8
 
@@ -531,15 +653,182 @@ i = 0
 rept 6
 	mov al, cs:[si+i*COLORMAP_PLANE]
 if COLSHIFT eq 0
-	mov [di+i], al
-else
+	mov [di+i+FLATBYTES], al
+endif
 	mov ah, al
 	mov [di+i*2], ax
-endif
 i = i + 1
 endm
 	ret
 loadflat endp
+
+
+if COLSHIFT eq 0
+; Draws rows ax to bx (ax <= bx) of two columns with their bytes next to each
+; other. di is the even one.
+drawpair proc near
+	push cx
+	push dx
+	shl bx, 1
+	mov bp, cs:[bx+pairtable+2]
+	mov byte ptr cs:[bp], OPCODE_RET
+	push bp
+	xchg bx, ax
+	shl bx, 1
+	mov bx, cs:[bx+pairtable]
+	mov seg_entry, bx
+	mov ax, [si]
+	mov cx, [si+2]
+	mov dx, [si+4]
+	mov bx, [si+6]
+	mov bp, [si+8]
+	mov si, [si+10]
+	mov ds, _screenSegment
+	call word ptr ss:seg_entry
+	push ss
+	pop ds
+	pop bp
+	mov byte ptr cs:[bp], OPCODE_PAIR
+	pop dx
+	pop cx
+	ret
+drawpair endp
+
+
+; Draws rows ax to bx (ax <= bx) of a floor or a ceiling, or lets them wait for
+; the column with the byte next to it. Nearly always most of the rows are the
+; same, and two bytes take as long as one.
+;
+; input:
+;   si = color
+;   bp = floor_pend or ceiling_pend
+;
+; Changes ax, bx, si, di and bp.
+flatpair proc near
+	mov di, seg_dest
+if VIEWWINDOWWIDTH eq 120
+	cmp di, ODDCOLUMNS
+	jb pair_even_column
+	add bp, size pend
+pair_even_column:
+endif
+	test di, 1
+	jnz pair_second
+
+	; is there a column to wait for?
+	mov di, seg_x2
+if VIEWWINDOWWIDTH eq 120
+	add di, 2 * 2
+else
+	add di, 1 * 2
+endif
+	cmp di, seg_stopx2
+	mov di, seg_dest
+	jge pair_single
+	mov [bp].pend_dest, di
+	mov [bp].pend_top, ax
+	mov [bp].pend_bottom, bx
+	ret
+pair_single:
+	jmp drawflat
+
+pair_second:
+	cmp [bp].pend_dest, -1
+	je pair_single
+	mov [bp].pend_dest, -1
+	mov pair_colors, si
+	push cx
+	push dx
+	mov cx, [bp].pend_top
+	mov dx, [bp].pend_bottom
+
+	; ax to bx is the column at di, cx to dx is the one at di-1
+	cmp ax, dx
+	jg pair_apart
+	cmp cx, bx
+	jg pair_apart
+
+	cmp ax, cx
+	je pair_top_done
+	jl pair_top_second
+	dec di						; cx to ax-1
+	push ax
+	push bx
+	mov bx, ax
+	dec bx
+	mov ax, cx
+	call drawflat
+	pop bx
+	pop ax
+	inc di
+	jmp short pair_top_done
+pair_top_second:				; ax to cx-1
+	push bx
+	mov bx, cx
+	dec bx
+	call drawflat
+	pop bx
+	mov ax, cx
+pair_top_done:
+
+	cmp bx, dx
+	je pair_bottom_done
+	mov si, pair_colors
+	jl pair_bottom_first
+	push ax						; dx+1 to bx
+	mov ax, dx
+	inc ax
+	call drawflat
+	pop ax
+	mov bx, dx
+	jmp short pair_bottom_done
+pair_bottom_first:				; bx+1 to dx
+	dec di
+	push ax
+	push bx
+	mov ax, bx
+	inc ax
+	mov bx, dx
+	call drawflat
+	pop bx
+	pop ax
+	inc di
+pair_bottom_done:
+
+	pop dx
+	pop cx
+	mov si, pair_colors
+	dec di
+	jmp drawpair
+
+pair_apart:
+	call drawflat
+	mov si, pair_colors
+	dec di
+	mov ax, cx
+	mov bx, dx
+	pop dx
+	pop cx
+	jmp drawflat
+flatpair endp
+
+
+; Draws the rows that were waiting for this column, but it had no rows for them.
+flushpend macro name, colors
+	local flush_done
+	mov di, [bx+name.pend_dest]
+	cmp di, -1
+	je flush_done
+	mov [bx+name.pend_dest], -1
+	push bx
+	mov ax, [bx+name.pend_top]
+	mov si, offset DGROUP:colors
+	mov bx, [bx+name.pend_bottom]
+	call drawflat
+	pop bx
+flush_done:
+endm
+endif
 
 
 ; Draws rows ax to bx (ax <= bx) of a column in one color.
@@ -560,10 +849,14 @@ drawflat proc near
 	shl bx, 1
 	mov bx, cs:[bx+flattable]
 	mov seg_entry, bx
+if COLSHIFT eq 0
+	mov ax, [si+FLATBYTES]
+	mov cx, [si+FLATBYTES+2]
+	mov dx, [si+FLATBYTES+4]
+else
 	mov ax, [si]
 	mov cx, [si+2]
 	mov dx, [si+4]
-if COLSHIFT
 	mov bx, [si+6]
 	mov bp, [si+8]
 	mov si, [si+10]
@@ -605,9 +898,7 @@ R_DrawColumnFlat_ proc far
 	call loadflat
 	mov si, di
 	mov di, [bx+DC_X]
-if COLSHIFT
-	shl di, COLSHIFT
-endif
+	columnoffset di
 	mov ax, [bx+DC_YL]
 	mov bx, dx
 	call drawflat
@@ -650,9 +941,7 @@ R_DrawColumnFlat_ proc far
 	rol cx, 4
 
 	mov di, [bx+DC_X]
-if COLSHIFT
-	shl di, COLSHIFT
-endif
+	columnoffset di
 	mov bx, dx
 	shl bx, 1
 	mov ds, _screenSegment
@@ -726,17 +1015,22 @@ endm
 ; Draws rows ax to bx (ax <= bx) of a floor or a ceiling.
 ; Changes ax and bx.
 ifdef TANDY2000
-flatcolumn macro colors
+flatcolumn macro colors, waiting
 	push si
 	push di
 	mov si, offset DGROUP:colors
+if COLSHIFT eq 0
+	mov bp, offset DGROUP:waiting
+	call flatpair
+else
 	mov di, seg_dest
 	call drawflat
+endif
 	pop di
 	pop si
 endm
 else
-flatcolumn macro colors
+flatcolumn macro colors, waiting
 	push si
 	push di
 	push cx
@@ -772,9 +1066,7 @@ endif
 
 renderloop proc near
 	mov bx, ax
-if COLSHIFT
-	shl ax, COLSHIFT
-endif
+	columnoffset ax
 	mov seg_dest, ax
 	shl bx, 1
 	mov seg_x2, bx
@@ -870,7 +1162,7 @@ ceiling_clipped:
 	jg ceiling_done
 	cmp _ceilingplane_color, -2
 	je ceiling_sky
-	flatcolumn seg_ceiling
+	flatcolumn seg_ceiling, ceiling_pend
 	jmp short ceiling_done
 
 ceiling_sky:
@@ -901,7 +1193,7 @@ floor_clipped:
 	cmp bx, ax
 	jg floor_done
 	xchg ax, bx
-	flatcolumn seg_floor
+	flatcolumn seg_floor, floor_pend
 floor_done:
 
 	cmp seg_textured, 0
@@ -1116,7 +1408,40 @@ column_end:
 	mov [bx+_ceilingclip], si
 	addstep _topfrac, topstep
 	addstep _bottomfrac, bottomstep
+ifdef TANDY2000
+if COLSHIFT eq 0
+	mov ax, seg_dest
+	test al, 1
+	jz nothing_waits
+	push bx
+	xor bx, bx
+if VIEWWINDOWWIDTH eq 120
+	cmp ax, ODDCOLUMNS
+	jb flush_even_column
+	mov bx, size pend
+flush_even_column:
+endif
+	flushpend ceiling_pend, seg_ceiling
+	flushpend floor_pend, seg_floor
+	pop bx
+nothing_waits:
+endif
+endif
+ifdef TANDY2000
+if VIEWWINDOWWIDTH eq 120
+	mov ax, seg_dest
+	add ax, ODDCOLUMNS
+	cmp ax, PLANEPITCH
+	jb dest_done
+	sub ax, PLANEPITCH - 1
+dest_done:
+	mov seg_dest, ax
+else
 	add seg_dest, 1 shl COLSHIFT
+endif
+else
+	add seg_dest, 1 shl COLSHIFT
+endif
 	add bx, 2
 	mov seg_x2, bx
 	cmp bx, seg_stopx2
@@ -1202,6 +1527,10 @@ tier_patch:
 
 	mov bp, seg_dest
 	mov di, seg_colormap
+ifdef TANDY2000
+	mov ax, seg_entry
+	runtex
+else
 	xor bx, bx
 	push es
 	mov es, _screenSegment
@@ -1210,6 +1539,7 @@ tier_patch:
 
 	push ss
 	pop ds
+endif
 	pop di
 	mov byte ptr cs:[di], OPCODE_MOV_R8
 	ret
@@ -2030,62 +2360,371 @@ post_end:
 V_DrawPost2_ endp
 
 
-; void V_ExpandDots(uint8_t __far* dest, const uint8_t __far* source, uint16_t length)
-; Makes two bytes of every byte: the left 4 dots twice, and the right 4 dots twice.
-; Both bytes come from a table.
+; void R_DrawMaskedColumnSprite(const draw_column_vars_t *dcvars, const column_t __far* column)
+; Draws all the posts of a column. It does the same as R_DrawMaskedColumn in
+; r_draw.c does with R_DrawColumnSprite, except that it never starts at the
+; pixel above the post, which could be anything.
 ;
 ; input:
-;   es:di = dest
-;   dx:si = source
-;   cx = length
+;   bx = dcvars
+;   es:si = column
 
-	even
-expanded_dots label word
-dots = 0
-rept 256
-	dw (((dots and 0fh) * 11h) shl 8) or ((dots shr 4) * 11h)
-	dots = dots + 1
+_DATA segment
+masked_yh		dw ?		; last row that isn't clipped
+masked_yl		dw ?		; first row that isn't clipped
+masked_base		dw ?		; texturemid >> COLEXTRABITS
+masked_step		dw ?
+masked_colormap	dw ?
+masked_dest		dw ?		; offset of the column in the back buffer
+_DATA ends
+
+	public R_DrawMaskedColumnSprite_
+R_DrawMaskedColumnSprite_ proc far
+	cmp byte ptr es:[si], 0ffh
+	jne masked_init
+	ret
+masked_init:
+	push bp
+
+	mov di, [bx+DC_X]
+	mov ax, di
+	columnoffset ax
+	mov masked_dest, ax
+	shl di, 1
+	mov bp, _mfloorclip
+	mov ax, ds:[bp+di]
+	dec ax
+	mov masked_yh, ax
+	mov bp, _mceilingclip
+	mov ax, ds:[bp+di]
+	inc ax
+	mov masked_yl, ax
+	mov ax, [bx+DC_FRACSTEP]
+	mov masked_step, ax
+	mov ax, [bx+DC_COLORMAP]
+	mov masked_colormap, ax
+	mov dx, [bx+DC_TEXTUREMID]
+	mov ax, [bx+DC_TEXTUREMID+2]
+	shl dx, 1
+	rcl ax, 1
+	mov dl, dh
+	mov dh, al
+	mov masked_base, dx
+
+masked_post:
+	; di:cx = topscreen = sprtopscreen + spryscale * topdelta
+	mov al, es:[si]
+	xor ah, ah
+	mov bx, ax
+	mul _spryscale
+	mov cx, ax
+	mov di, dx
+	mov ax, bx
+	mul _spryscale+2
+	add di, ax
+	add cx, _sprtopscreen
+	adc di, _sprtopscreen+2
+
+	; bx = yh = (topscreen + spryscale * length - 1) >> FRACBITS
+	mov al, es:[si+1]
+	xor ah, ah
+	mov bp, ax
+	mul _spryscale
+	mov bx, dx
+	xchg ax, bp
+	mul _spryscale+2
+	add bx, ax
+	add bp, cx
+	adc bx, di
+	sub bp, 1
+	sbb bx, 0
+
+	; di = yl = (topscreen + FRACUNIT - 1) >> FRACBITS
+	add cx, 0ffffh
+	adc di, 0
+
+	cmp bx, masked_yh
+	jle masked_yh_ok
+	mov bx, masked_yh
+masked_yh_ok:
+	cmp di, masked_yl
+	jge masked_yl_ok
+	mov di, masked_yl
+masked_yl_ok:
+	cmp di, bx
+	jg masked_next
+	cmp bx, VIEWHEIGHT
+	jge masked_next
+
+	; put a RET after the last row
+	shl bx, 1
+	mov bx, cs:[bx+textable+2]
+	mov byte ptr cs:[bx], OPCODE_RET
+	push bx
+
+	; frac = ((texturemid - topdelta) >> COLEXTRABITS) + (yl - CENTERY) * fracstep
+	mov ax, di
+	shl di, 1
+	sub ax, CENTERY
+	mov cx, masked_step
+	mul cx
+	add ax, masked_base
+	mov dl, es:[si]
+	shl dl, 1
+	sub ah, dl
+	mov dx, ax
+	cmp dh, 254					; rounded to just above the first pixel?
+	jb masked_frac_ok
+	xor dx, dx
+masked_frac_ok:
+
+	mov ax, cs:[di+textable]
+	mov di, masked_colormap
+	mov bp, masked_dest
+	add si, 3
+	runtex
+	sub si, 3
+	pop bx
+	mov byte ptr cs:[bx], OPCODE_MOV_R8
+
+masked_next:
+	mov al, es:[si+1]
+	xor ah, ah
+	add si, ax
+	add si, 4
+	cmp byte ptr es:[si], 0ffh
+	je masked_end
+	jmp masked_post
+
+masked_end:
+	pop bp
+	ret
+R_DrawMaskedColumnSprite_ endp
+
+
+; void R_DrawFuzzColumn(const draw_column_vars_t *dcvars)
+; Creates a fuzzy image by copying pixels from adjacent ones above and below,
+; with half of the dots black.
+;
+; input:
+;   ax = dcvars
+
+fuzzup macro
+	dw -SCREENPITCH
 endm
 
-	public V_ExpandDots_
-V_ExpandDots_ proc far
+fuzzdown macro
+	dw SCREENPITCH
+endm
+
+	even
+fuzzoffset label word
+irp offs, <1,0,1,0,1,1,0,1,1,0,1,1,1,0,1,1,1,0,0,0,0,1,0,0,1,1,1,1,0,1,0,1,1,0,0,1,1,0,0,0,0,1,1,1,1,0,1,1,0,1>
+if offs
+	fuzzdown
+else
+	fuzzup
+endif
+endm
+fuzzoffset_end label word
+
+fuzzpos			dw offset fuzzoffset
+
+	public R_DrawFuzzColumn_
+R_DrawFuzzColumn_ proc far
+	push bx
+	push cx
+	push dx
+	push si
+	push di
+
+	; adjust borders, because of the pixels above and below
+	mov bx, ax
+	mov dx, [bx+DC_YL]
+	cmp dx, 1
+	jge fuzz_yl_ok
+	mov dx, 1
+fuzz_yl_ok:
+	mov cx, [bx+DC_YH]
+	cmp cx, VIEWHEIGHT - 2
+	jle fuzz_yh_ok
+	mov cx, VIEWHEIGHT - 2
+fuzz_yh_ok:
+	sub cx, dx
+	inc cx
+	jle fuzz_nothing
+
+	imul di, dx, SCREENPITCH
+	mov ax, [bx+DC_X]
+	columnoffset ax
+	add di, ax
+	shr dl, 1
+	mov dl, 0cch
+	jnc fuzz_even
+	not dl
+fuzz_even:
+	mov si, fuzzpos
+	mov ds, _screenSegment
+
+fuzz_row:
+	mov bx, cs:[si]
+	add si, 2
+	cmp si, offset fuzzoffset_end
+	je fuzz_restart
+fuzz_draw:
+plane = 0
+rept 3
+	mov al, [bx+di+plane*PLANEPITCH]
+	and al, dl
+if COLSHIFT eq 0
+	mov [di+plane*PLANEPITCH], al
+else
+	mov ah, al
+	mov [di+plane*PLANEPITCH], ax
+endif
+plane = plane + 1
+endm
+	not dl
+	add di, SCREENPITCH
+	loop fuzz_row
+
+	push ss
+	pop ds
+	mov cs:fuzzpos, si
+
+fuzz_nothing:
+	pop di
+	pop si
+	pop dx
+	pop cx
+	pop bx
+	ret
+
+fuzz_restart:
+	mov si, offset fuzzoffset
+	jmp fuzz_draw
+R_DrawFuzzColumn_ endp
+
+
+; void V_DrawOverlay(uint16_t dest, uint16_t bits, uint16_t words)
+; Draws MESSAGEROWS rows of a message, see V_DrawMessage in i_vt2000.c.
+;
+; input:
+;   di = dest
+;   si = bits, first the version on black, then the one on white
+;   ax = words of a row that are used
+
+MESSAGEROWS		equ 8
+
+	public V_DrawOverlay_
+V_DrawOverlay_ proc far
 	push ds
+	push es
+	mov dx, _screenSegment
 	mov ds, dx
+	mov es, dx
 	cld
-expand_byte:
-	lodsb
-	mov bl, al
-	xor bh, bh
-	add bx, bx
-	mov ax, cs:expanded_dots[bx]
+	mov dx, ax
+	mov bx, MESSAGEROWS * 3
+overlay_row:
+	mov cx, dx
+overlay_word:
+	mov ax, [di]
+if VIEWWINDOWWIDTH eq 120
+	; The message is there for the bytes of the even and the odd columns.
+	; copyword only uses the half of a byte that's right for the column.
+	and ax, [si+DOTBYTES]
+	or  ax, [si]
 	stosw
-	loop expand_byte
+	mov ax, [di+ODDCOLUMNS-2]
+	and ax, [si+DOTBYTES]
+	or  ax, [si]
+	mov [di+ODDCOLUMNS-2], ax
+else
+	and ax, [si+MESSAGEROWS*SCREENPITCH]
+	or  ax, [si]
+	stosw
+endif
+	add si, 2
+	loop overlay_word
+	add si, PLANEPITCH
+	sub si, dx
+	sub si, dx
+	add di, PLANEPITCH
+	sub di, dx
+	sub di, dx
+	dec bx
+	jnz overlay_row
+	pop es
 	pop ds
 	ret
-V_ExpandDots_ endp
+V_DrawOverlay_ endp
+
 
 
 VRAM_SEGMENT	equ 0e000h
 VRAMPITCH		equ 80		; bytes per line
 VRAMOFFSET		equ 40 * VRAMPITCH + 10
-DOTBYTES		equ 60		; bytes per line that are used
 PLANE_PORT		equ 01a0h
 PLANE_0			equ 31h		; show the graphics, write to plane 0
+
+; Sets the registers that copyword needs, for 120 columns.
+copymasks macro
+if VIEWWINDOWWIDTH eq 120
+	mov dx, 0f0f0h
+	mov bp, 0f0fh
+endif
+endm
 
 ; Copies 2 bytes of a plane from the back buffer to the frame buffer.
 copyword macro
 if VIEWWINDOWWIDTH eq 120
-	; the left 4 dots are in the first byte, the right 4 in the second one
+	; the left 4 dots are of an even column, the right 4 of an odd one
 	lodsw
-	and ax, 0ff0h
-	or  al, ah
-	stosb
-	lodsw
-	and ax, 0ff0h
-	or  al, ah
-	stosb
+	and ax, dx
+	mov bx, [si+ODDCOLUMNS-2]
+	and bx, bp
+	or  ax, bx
+	stosw
 else
 	movsw
+endif
+endm
+
+; Copies a row of a plane to two lines. si goes to the next plane, di to the
+; next line.
+copyplane macro plane
+	local copy_words
+	mov al, plane
+	out dx, al
+if VIEWWINDOWWIDTH eq 120
+	; from the back buffer to the first line, and from there to the second one
+	mov ds, ss:_screenSegment
+	copymasks
+	mov cl, DOTBYTES / 2 / 10
+copy_words:
+rept 10
+	copyword
+endm
+	dec cl
+	jnz copy_words
+	mov dx, PLANE_PORT
+	add si, PLANEPITCH - DOTBYTES
+	push si
+	push es
+	pop ds
+	lea si, [di-DOTBYTES]
+	add di, VRAMPITCH - DOTBYTES
+	mov cl, DOTBYTES / 2
+	rep movsw
+	pop si
+else
+	mov cl, DOTBYTES / 2
+	rep movsw
+	sub si, DOTBYTES
+	add di, VRAMPITCH - DOTBYTES
+	mov cl, DOTBYTES / 2
+	rep movsw
 endif
 endm
 
@@ -2107,56 +2746,31 @@ I_CopyRows_ proc far
 	push bp
 	push es
 
-	mov bl, al
+	mov ch, al
+	push cx
 	cld
 	mov ax, VRAM_SEGMENT
 	mov es, ax
-	mov bp, _screenSegment
-	mov ds, bp
+	mov ds, _screenSegment
 	xor si, si
 	mov di, VRAMOFFSET
 	mov dx, PLANE_PORT
+	xor ch, ch
 
 copy_row:
-	mov bh, PLANE_0
-copy_plane:
-	mov al, bh
-	out dx, al
-if VIEWWINDOWWIDTH eq 120
-rept DOTBYTES / 2
-	copyword
-endm
-	; the second line is the same
-	push si
-	mov ax, es
-	mov ds, ax
-	lea si, [di-DOTBYTES]
-	add di, VRAMPITCH - DOTBYTES
-	mov cx, DOTBYTES / 2
-	rep movsw
-	mov ds, bp
-	pop si
-else
-	mov cx, DOTBYTES / 2
-	rep movsw
-	sub si, DOTBYTES
-	add di, VRAMPITCH - DOTBYTES
-	mov cx, DOTBYTES / 2
-	rep movsw
-endif
+	copyplane PLANE_0
 	sub di, VRAMPITCH + DOTBYTES
-	; 31h, 32h, 34h
-	inc bh
-	cmp bh, PLANE_0 + 1
-	je copy_plane
-	inc bh
-	cmp bh, PLANE_0 + 3
-	je copy_plane
+	copyplane PLANE_0 + 1
+	sub di, VRAMPITCH + DOTBYTES
+	copyplane PLANE_0 + 3
+	add di, VRAMPITCH - DOTBYTES
+	pop ax
+	dec ah
+	jz copy_done
+	push ax
+	jmp copy_row
 
-	add di, VRAMPITCH * 2
-	dec bl
-	jnz copy_row
-
+copy_done:
 	push ss
 	pop ds
 	pop es
@@ -2193,6 +2807,7 @@ _DATA ends
 
 	public I_MeltColumn_
 I_MeltColumn_ proc far
+	push bx
 	push si
 	push di
 	push bp
@@ -2231,9 +2846,6 @@ I_MeltColumn_ proc far
 
 	imul si, dx, SCREENPITCH
 	add si, bp
-if VIEWWINDOWWIDTH eq 120
-	add si, bp
-endif
 	mov melt_source, si
 
 	cld
@@ -2262,16 +2874,13 @@ melt_new:
 	mov di, melt_dest
 	mov cx, melt_rows
 	mov ds, _screenSegment
+	copymasks
 melt_copy:
 	copyword
 	mov ax, es:[di-2]
 	mov es:[di+VRAMPITCH-2], ax
 	add di, VRAMPITCH * 2 - 2
-if VIEWWINDOWWIDTH eq 120
-	add si, SCREENPITCH - 4
-else
 	add si, SCREENPITCH - 2
-endif
 	loop melt_copy
 	push ss
 	pop ds
@@ -2294,6 +2903,7 @@ melt_end:
 	pop bp
 	pop di
 	pop si
+	pop bx
 	ret
 I_MeltColumn_ endp
 

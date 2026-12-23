@@ -197,7 +197,7 @@ playing, the game logic runs up to four times per frame to keep up, so that's sl
 ## Tandy 2000
 There's also a version for the [Tandy 2000](https://en.wikipedia.org/wiki/Tandy_2000), a 1983 computer with an 8 MHz 80186 that runs MS-DOS, but isn't IBM PC compatible enough for the other versions.
 
-It needs a hard disk, the high resolution graphics board and 512 kB of memory. E1M6 needs 640 kB: with less, the game stops with an error message when that level starts.
+It needs a hard disk, the high resolution graphics board and 512 kB of memory. E1M6 needs 640 kB, and so does E1M3 with 120 columns: with less, the game stops with an error message when that level starts. With 120 columns and 512 kB, some walls are drawn in a single color, because their textures don't fit in memory.
 
 **What's different?:**
  - 640x400 with 8 colors. Each Doom color is a pattern of 4x2 dots in up to three of them
@@ -217,6 +217,6 @@ Speed of demo3 on an emulated Tandy 2000 with 768 kB, in frames per second:
 
 |Effective resolution|`-timedemo`|Playing|
 |--------------------|-----------|-------|
-|30x128              |4.1        |2.4    |
-|60x128              |3.1        |2.0    |
-|120x128             |1.8        |1.3    |
+|30x128              |4.8        |2.7    |
+|60x128              |3.6        |2.2    |
+|120x128             |2.1        |1.5    |

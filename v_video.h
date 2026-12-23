@@ -65,6 +65,13 @@ void V_DrawPatchNotScaled(int16_t x, int16_t y, const patch_t __far* patch);
 #define V_DrawNamePatchScaled(x,y,name) V_DrawNumPatchScaled(x,y,W_GetNumForName(name))
 
 
+#if defined TANDY2000
+// Draws the message with drawtext, which returns its width. That's only needed
+// if the message has changed.
+void V_DrawMessage(int16_t (*drawtext)(void), boolean changed);
+boolean V_DrawRawPart(int16_t num, int16_t y, int16_t x, int16_t width);
+#endif
+
 void V_ClearViewWindow(void);
 void V_InitDrawLine(void);
 void V_ShutdownDrawLine(void);
