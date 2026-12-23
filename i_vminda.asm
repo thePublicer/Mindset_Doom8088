@@ -101,6 +101,8 @@ PATCH_SIZE		equ 8
 
 ; patch_t
 PATCH_IMAGEWIDTH equ 0
+PATCH_LEFTOFFSET equ 4
+PATCH_TOPOFFSET	equ 6
 PATCH_COLUMNOFS	equ 8
 
 ; seg_t
@@ -128,6 +130,7 @@ LINE_R_VALIDCOUNT equ 30
 LINE_R_FLAGS	equ 32
 LINE_SIZE		equ 36
 
+ML_TWOSIDED		equ 4
 ML_DONTPEGTOP	equ 8
 ML_DONTPEGBOTTOM equ 16
 ML_MAPPED_HIGH	equ 1		; high byte of ML_MAPPED
@@ -148,6 +151,7 @@ SKYFLATNUM		equ -2
 
 ; memblock_t
 BLOCK_TAG		equ 4
+PU_CACHE_RECENT	equ 5
 
 ; drawseg_t
 DS_CURLINE		equ 0
@@ -163,6 +167,40 @@ DS_SPRTOPCLIP	equ 30
 DS_SPRBOTTOMCLIP equ 32
 DS_MASKEDTEXTURECOL equ 34
 DS_SIZE			equ 36
+
+; vissprite_t, see r_draw.c
+VIS_X1			equ 0
+VIS_X2			equ 2
+VIS_GX			equ 4
+VIS_GY			equ 8
+VIS_GZ			equ 12
+VIS_STARTFRAC	equ 16
+VIS_SCALE		equ 20
+VIS_XISCALE		equ 24
+VIS_TEXTUREMID	equ 28
+VIS_FRACSTEP	equ 32
+VIS_LUMP		equ 34
+VIS_TOPOFFSET	equ 36
+VIS_COLORMAP	equ 38
+VIS_SIZE		equ 40
+MAXVISSPRITES	equ 80
+
+; mobj_t, see p_minda.asm
+MOBJ_X			equ 12
+MOBJ_Y			equ 16
+MOBJ_Z			equ 20
+MOBJ_ANGLE		equ 32
+MOBJ_SPRITE		equ 36
+MOBJ_FRAME		equ 38
+MOBJ_FLAGS		equ 90
+MF_SHADOW_HIGH	equ 4		; high word of MF_SHADOW
+FF_FULLBRIGHT	equ 8000h
+
+; spriteframe_t
+SPRF_LUMP		equ 0
+SPRF_FLIPMASK	equ 16
+SPRF_ROTATE		equ 17
+SPRF_SIZE		equ 18
 
 MAXDRAWSEGS		equ 128
 MAXOPENINGS		equ VIEWWINDOWWIDTH * 16
@@ -265,6 +303,13 @@ _DATA segment word public 'DATA'
 	extrn _tantoangleTable:word
 	extrn _viewangletoxTable:byte
 
+	; r_things.c
+	extrn _sprites:word
+
+	; p_minda.asm
+	extrn _sprite_tx:word
+	extrn _sprite_tz:word
+
 	; p_setup.c
 	extrn __g_sides:word
 	extrn __g_lines:word
@@ -276,6 +321,8 @@ _DATA segment word public 'DATA'
 	; m_menu.c
 	extrn __g_gamma:word
 
+	extrn _num_vissprite:word
+	extrn _vissprites:byte
 	extrn _spryscale:word
 	extrn _sprtopscreen:word
 	extrn _mfloorclip:word
@@ -396,7 +443,10 @@ _DATA ends
 	extrn FixedMul_:far
 	extrn R_DrawSky_:far
 	extrn R_DrawSegTextureColumn_:far
-	extrn R_RecalcLineFlags_:far
+	extrn R_PointOnSegSide_:far
+	extrn W_GetLumpByNum_:far
+	extrn FixedReciprocal_:far
+	extrn R_RenderMaskedSegRange_:far
 ifdef TANDY2000
 	extrn PCFX_Service_:far
 else
@@ -880,10 +930,7 @@ flatpair endp
 
 ; Draws the rows that were waiting for this column, but it had no rows for them.
 flushpend macro name, colors
-	local flush_done
 	mov di, [bx+name.pend_dest]
-	cmp di, -1
-	je flush_done
 	mov [bx+name.pend_dest], -1
 	push bx
 	mov ax, [bx+name.pend_top]
@@ -891,7 +938,6 @@ flushpend macro name, colors
 	mov bx, [bx+name.pend_bottom]
 	call drawflat
 	pop bx
-flush_done:
 endm
 endif
 
@@ -1582,6 +1628,12 @@ if COLSHIFT eq 0
 	mov ax, seg_dest
 	test al, 1
 	jz nothing_waits
+if VIEWWINDOWWIDTH eq 60
+	mov ax, ceiling_pend.pend_dest
+	and ax, floor_pend.pend_dest
+	inc ax						; the offset of a column is never -1
+	jz nothing_waits
+endif
 	push bx
 	xor bx, bx
 if VIEWWINDOWWIDTH eq 120
@@ -1590,8 +1642,14 @@ if VIEWWINDOWWIDTH eq 120
 	mov bx, size pend
 flush_even_column:
 endif
+	cmp [bx+ceiling_pend.pend_dest], -1
+	je no_ceiling_waits
 	flushpend ceiling_pend, seg_ceiling
+no_ceiling_waits:
+	cmp [bx+floor_pend.pend_dest], -1
+	je no_floor_waits
 	flushpend floor_pend, seg_floor
+no_floor_waits:
 	pop bx
 nothing_waits:
 endif
@@ -2677,6 +2735,7 @@ modheight endp
 
 
 CLIPANGLE		equ 2008h		; xtoviewangleTable[0]
+ANG45			equ 2000h
 ANG90			equ 4000h
 ANG180			equ 8000h
 ANG270			equ 0c000h
@@ -2955,7 +3014,7 @@ no_backsector:
 	mov ax, es:[bx+LINE_R_VALIDCOUNT]
 	cmp ax, word ptr __g_gametic
 	je lineflags_ok
-	call R_RecalcLineFlags_
+	call recalclineflags
 	les bx, dword ptr _linedef
 lineflags_ok:
 	mov bx, es:[bx+LINE_R_FLAGS]
@@ -3374,38 +3433,566 @@ scale_small_den:
 R_ScaleFromGlobalAngle_ endp
 
 
-; const drawseg_t* R_FindDrawSeg(const drawseg_t* ds, int16_t x1, int16_t x2)
-; Returns the last drawseg before ds that has a silhouette or a masked texture
-; and that overlaps with the columns x1 to x2, or NULL.
+; void R_ProjectSprite(mobj_t __far* thing, int16_t lightlevel)
+; Adds a thing to vissprites if it might be visible. addsprites in p_minda.asm has
+; already rejected the things that are out of view.
+; It does the same as the C version in r_draw.c.
 ;
 ; input:
-;   bx = ds
-;   ax = x1
-;   dx = x2
-;
-; output:
-;   bx = drawseg
+;   dx:ax = thing
+;   bx = lightlevel
+;   sprite_tx, sprite_tz
 
-	public R_FindDrawSeg_
-R_FindDrawSeg_ proc far
-drawseg_next:
+_DATA segment
+proj_thing		dd ?
+proj_light		dw ?
+proj_tx			dw ?, ?		; left side of the sprite, relative to the view direction
+proj_scale		dw ?, ?		; columns per unit
+proj_left		dw ?, ?		; the same as a column
+proj_flip		db ?
+				db ?
+_DATA ends
+
+; cx:ax = (a << 16) / bx, changes dx
+divintegers macro a
+	mov ax, a
+	xor dx, dx
+	div bx
+	mov cx, ax
+	xor ax, ax
+	div bx
+endm
+
+	public R_ProjectSprite_
+R_ProjectSprite_ proc far
+	push bx
+	push cx
+	push si
+	push di
+	push bp
+
+	mov si, ax
+	mov es, dx					; es:si = thing
+	mov word ptr proj_thing, ax
+	mov word ptr proj_thing+2, dx
+	mov proj_light, bx
+
+	imul bp, _num_vissprite, VIS_SIZE
+	cmp bp, MAXVISSPRITES * VIS_SIZE
+	jb proj_room
+	jmp proj_end
+proj_room:
+	add bp, offset DGROUP:_vissprites	; bp = vissprite
+
+	mov ax, es:[si+MOBJ_X]
+	mov [bp+VIS_GX], ax
+	mov ax, es:[si+MOBJ_Y]
+	mov [bp+VIS_GY], ax
+	mov ax, es:[si+MOBJ_X+2]
+	mov [bp+VIS_GX+2], ax
+	mov dx, es:[si+MOBJ_Y+2]
+	mov [bp+VIS_GY+2], dx
+
+	; decide which patch to use for sprite relative to player
+	mov bl, es:[si+MOBJ_SPRITE]
+	xor bh, bh
+	shl bx, 2
+	imul cx, word ptr es:[si+MOBJ_FRAME], SPRF_SIZE	; without FF_FULLBRIGHT, because it's even
+	mov si, es:[si+MOBJ_ANGLE+2]
+	les di, dword ptr _sprites
+	les di, es:[di+bx]
+	add di, cx					; es:di = spriteframe
+	xor bx, bx
+	cmp byte ptr es:[di+SPRF_ROTATE], 0
+	je proj_rotation_ok
+	sub ax, _viewx+2
+	sub dx, _viewy+2
+	call pointtoangle
+	sub ax, si
+	add ax, ANG45 / 2 * 9
+	mov bl, ah
+	xor bh, bh
+	shr bl, 5
+proj_rotation_ok:
+	mov al, es:[di+SPRF_FLIPMASK]
+	mov cl, bl
+	shr al, cl
+	and al, 1
+	mov proj_flip, al
+	shl bx, 1
+	mov ax, es:[di+bx+SPRF_LUMP]
+	mov [bp+VIS_LUMP], ax
+
+	mov bx, ax
+	shl bx, 2
+	les di, dword ptr _lumpcache
+	mov dx, es:[bx+di+2]
+	test dx, dx
+	jnz proj_cached
+	call W_GetLumpByNum_
+proj_cached:
+	; what Z_ChangeTagToCache does
+	dec dx
+	mov es, dx
+	mov word ptr es:[BLOCK_TAG], PU_CACHE_RECENT
+	inc dx
+	mov es, dx					; es:0 = patch
+
+	; calculate edges of the shape
+	mov ax, es:[PATCH_LEFTOFFSET]
+	cmp proj_flip, 0
+	je proj_offset_ok
+	neg ax
+	add ax, es:[PATCH_IMAGEWIDTH]
+proj_offset_ok:
+	mov dx, _sprite_tx+2
+	sub dx, ax
+	mov proj_tx+2, dx
+	mov si, _sprite_tx
+	mov proj_tx, si
+
+	mov bx, _sprite_tz+2
+	divintegers VIEWWINDOWWIDTH / 2
+	mov proj_scale, ax
+	mov proj_scale+2, cx
+
+	mov bx, ax
+	mov ax, si
+	mov dx, proj_tx+2
+	call FixedMul_
+	add dx, VIEWWINDOWWIDTH / 2
+	cmp dx, VIEWWINDOWWIDTH
+	jg proj_hidden				; off the side
+	mov proj_left, ax
+	mov proj_left+2, dx
+
+	mov ax, proj_tx
+	mov dx, proj_tx+2
+	add dx, es:[PATCH_IMAGEWIDTH]
+	mov bx, proj_scale
+	mov cx, proj_scale+2
+	call FixedMul_
+	add dx, VIEWWINDOWWIDTH / 2 - 1
+	js proj_hidden				; off the side
+
+	; is it wider than a quarter of a column?
+	mov bx, proj_left
+	mov cx, proj_left+2
+	add bx, 4000h
+	adc cx, 0
+	cmp dx, cx
+	jl proj_hidden
+	jg proj_visible
+	cmp ax, bx
+	ja proj_visible
+proj_hidden:
+	jmp proj_end
+
+proj_visible:
+	inc _num_vissprite
+	cmp dx, VIEWWINDOWWIDTH - 1
+	jle proj_x2_ok
+	mov dx, VIEWWINDOWWIDTH - 1
+proj_x2_ok:
+	mov [bp+VIS_X2], dx
+
+	mov bx, _sprite_tz+2
+	divintegers VIEWHEIGHT
+	mov [bp+VIS_SCALE], ax
+	mov [bp+VIS_SCALE+2], cx
+
+	mov ax, _sprite_tz
+	shl ax, 1
+	rcl bx, 1
+	shl ax, 1
+	rcl bx, 1
+	mov [bp+VIS_FRACSTEP], bx
+
+	mov ax, proj_scale
+	mov dx, proj_scale+2
+	call FixedReciprocal_
+	xor bx, bx
+	xor cx, cx					; cx:bx = startfrac
+	cmp proj_flip, 0
+	je proj_not_flipped
+	mov cx, es:[PATCH_IMAGEWIDTH]
+	dec cx
+	dec bx
+	neg dx
+	neg ax
+	sbb dx, 0
+proj_not_flipped:
+	mov [bp+VIS_XISCALE], ax
+	mov [bp+VIS_XISCALE+2], dx
+
+	mov si, proj_left+2
+	test si, si
+	jns proj_x1_ok
+	; it starts left of the view
+	neg si
+	mov di, dx
+	mul si
+	add bx, ax
+	adc cx, dx
+	mov ax, di
+	mul si
+	add cx, ax
+	xor si, si
+proj_x1_ok:
+	mov [bp+VIS_X1], si
+	mov [bp+VIS_STARTFRAC], bx
+	mov [bp+VIS_STARTFRAC+2], cx
+
+	mov cx, es:[PATCH_TOPOFFSET]
+	mov [bp+VIS_TOPOFFSET], cx
+	les si, proj_thing
+	mov ax, es:[si+MOBJ_Z]
+	mov dx, es:[si+MOBJ_Z+2]
+	mov [bp+VIS_GZ], ax
+	mov [bp+VIS_GZ+2], dx
+	add dx, cx
+	sub ax, _viewz
+	sbb dx, _viewz+2
+	mov [bp+VIS_TEXTUREMID], ax
+	mov [bp+VIS_TEXTUREMID+2], dx
+
+	; get light level
+	xor ax, ax					; shadow draw
+	test byte ptr es:[si+MOBJ_FLAGS+2], MF_SHADOW_HIGH
+	jnz proj_colormap_ok
+	mov ax, _fixedcolormap
+	test ax, ax
+	jnz proj_colormap_ok
+ifdef TANDY2000
+	mov ax, offset _colormaps
+else
+	mov ax, offset DGROUP:_fullcolormap
+endif
+	test byte ptr es:[si+MOBJ_FRAME+1], FF_FULLBRIGHT shr 8
+	jnz proj_colormap_ok
+	mov ax, proj_light
+	call R_LoadColorMap_
+proj_colormap_ok:
+	mov [bp+VIS_COLORMAP], ax
+
+proj_end:
+	pop bp
+	pop di
+	pop si
+	pop cx
+	pop bx
+	ret
+R_ProjectSprite_ endp
+
+
+; void R_ClipSprite(const vissprite_t* spr)
+; Sets floorclip and ceilingclip for the columns of a sprite. Masked textures that
+; are behind the sprite are drawn.
+;
+; input:
+;   ax = spr
+
+_DATA segment
+sclip_x1			dw ?		; columns of the sprite
+sclip_x2			dw ?
+sclip_first		dw ?		; columns of the sprite that a drawseg covers
+sclip_last		dw ?
+sclip_top		dw ?, ?		; height of the top of the sprite
+_DATA ends
+
+; Copies the clipping of a drawseg to the columns that aren't clipped yet.
+clipcolumns macro sprclip, clip, unclipped
+	local next_column, clipped
+	mov di, sclip_first
+	mov cx, sclip_last
+	sub cx, di
+	inc cx
+	shl di, 1
+	mov si, [bx+sprclip]
+	add si, di
+	add di, offset DGROUP:clip
+next_column:
+	lodsw
+	cmp word ptr [di], unclipped
+	jne clipped
+	mov [di], ax
+clipped:
+	inc di
+	inc di
+	loop next_column
+endm
+
+	public R_ClipSprite_
+R_ClipSprite_ proc far
+	push bx
+	push cx
+	push dx
+	push si
+	push di
+	push bp
+	push es
+	cld
+	mov bp, ax					; bp = sprite
+
+	push ds
+	pop es
+	mov dx, [bp+VIS_X1]
+	mov sclip_x1, dx
+	mov ax, [bp+VIS_X2]
+	mov sclip_x2, ax
+	sub ax, dx
+	inc ax
+	jle sclip_nothing
+	shl dx, 1
+	mov bx, ax
+	mov cx, ax
+	mov di, offset DGROUP:_floorclip
+	add di, dx
+	mov ax, VIEWHEIGHT
+	rep stosw
+	mov cx, bx
+	mov di, offset DGROUP:_ceilingclip
+	add di, dx
+	mov ax, -1
+	rep stosw
+sclip_nothing:
+
+	mov ax, [bp+VIS_GZ]
+	mov sclip_top, ax
+	mov ax, [bp+VIS_GZ+2]
+	add ax, [bp+VIS_TOPOFFSET]
+	mov sclip_top+2, ax
+
+	; look at the drawsegs from the last to the first
+	mov bx, _ds_p
+	jmp short sclip_restart
+sclip_none:
+	jmp sclip_end
+sclip_restart:
+	mov ax, sclip_x1
+	mov dx, sclip_x2
+sclip_next:
 	sub bx, DS_SIZE
 	cmp bx, offset DGROUP:__s_drawsegs
-	jb drawseg_none
+	jb sclip_none
 	cmp [bx+DS_X1], dx
-	jg drawseg_next
+	jg sclip_next
 	cmp [bx+DS_X2], ax
-	jl drawseg_next
+	jl sclip_next
 	cmp byte ptr [bx+DS_SILHOUETTE], 0
-	jne drawseg_found
+	jne sclip_found
 	cmp word ptr [bx+DS_MASKEDTEXTURECOL], 0
-	je drawseg_next
-drawseg_found:
+	je sclip_next
+sclip_found:
+	cmp ax, [bx+DS_X1]
+	jge sclip_first_ok
+	mov ax, [bx+DS_X1]
+sclip_first_ok:
+	mov sclip_first, ax
+	cmp dx, [bx+DS_X2]
+	jle sclip_last_ok
+	mov dx, [bx+DS_X2]
+sclip_last_ok:
+	mov sclip_last, dx
+
+	; If both ends of the seg are closer than the sprite, it's in front of it. If
+	; both are farther away, it's behind it.
+	xor cx, cx
+	mov ax, [bp+VIS_SCALE]
+	mov dx, [bp+VIS_SCALE+2]
+	cmp dx, [bx+DS_SCALE1+2]
+	jg sclip_farther_1
+	jl sclip_closer_1
+	cmp ax, [bx+DS_SCALE1]
+	ja sclip_farther_1
+sclip_closer_1:
+	inc cx
+sclip_farther_1:
+	cmp dx, [bx+DS_SCALE2+2]
+	jg sclip_farther_2
+	jl sclip_closer_2
+	cmp ax, [bx+DS_SCALE2]
+	ja sclip_farther_2
+sclip_closer_2:
+	inc cx
+sclip_farther_2:
+	dec cx
+	js sclip_behind
+	jnz sclip_in_front
+	push bx
+	push word ptr [bx+DS_CURLINE+2]
+	push word ptr [bx+DS_CURLINE]
+	mov ax, [bp+VIS_GX]
+	mov dx, [bp+VIS_GX+2]
+	mov bx, [bp+VIS_GY]
+	mov cx, [bp+VIS_GY+2]
+	call R_PointOnSegSide_		; it takes the parameter off the stack
+	pop bx
+	test al, al
+	jnz sclip_in_front
+
+sclip_behind:
+	cmp word ptr [bx+DS_MASKEDTEXTURECOL], 0
+	je sclip_restart
+	push bx
+	mov ax, bx
+	mov dx, sclip_first
+	mov bx, sclip_last
+	call R_RenderMaskedSegRange_
+	cld
+	pop bx
+	jmp sclip_restart
+
+sclip_end:
+	pop es
+	pop bp
+	pop di
+	pop si
+	pop dx
+	pop cx
+	pop bx
 	ret
-drawseg_none:
-	xor bx, bx
+
+sclip_in_front:
+	test byte ptr [bx+DS_SILHOUETTE], SIL_BOTTOM
+	jz sclip_no_bottom
+	mov ax, [bp+VIS_GZ+2]
+	cmp ax, [bx+DS_BSILHEIGHT+2]
+	jg sclip_no_bottom
+	jl sclip_bottom
+	mov ax, [bp+VIS_GZ]
+	cmp ax, [bx+DS_BSILHEIGHT]
+	jae sclip_no_bottom
+sclip_bottom:
+	clipcolumns DS_SPRBOTTOMCLIP, _floorclip, VIEWHEIGHT
+sclip_no_bottom:
+
+	test byte ptr [bx+DS_SILHOUETTE], SIL_TOP
+	jz sclip_no_top
+	mov ax, sclip_top+2
+	cmp ax, [bx+DS_TSILHEIGHT+2]
+	jl sclip_no_top
+	jg sclip_tops
+	mov ax, sclip_top
+	cmp ax, [bx+DS_TSILHEIGHT]
+	jbe sclip_no_top
+sclip_tops:
+	clipcolumns DS_SPRTOPCLIP, _ceilingclip, -1
+sclip_no_top:
+	jmp sclip_restart
+R_ClipSprite_ endp
+
+
+; Jumps to target if a <= b, for two heights in the segment of the sectors.
+heightle macro a, b, target
+	local greater
+	mov ax, es:[a+2]
+	cmp ax, es:[b+2]
+	jl target
+	jg greater
+	mov ax, es:[a]
+	cmp ax, es:[b]
+	jbe target
+greater:
+endm
+
+; Jumps to target if they're different.
+heightne macro a, b, target
+	mov ax, es:[a]
+	cmp ax, es:[b]
+	jne target
+	mov ax, es:[a+2]
+	cmp ax, es:[b+2]
+	jne target
+endm
+
+; Sets the flags of linedef. It does the same as R_RecalcLineFlags in r_draw.c.
+; It's called once per frame for every line that's in view.
+;
+; Changes ax, bx, dx and es.
+recalclineflags proc near
+	les bx, dword ptr _linedef
+	mov ax, __g_gametic
+	mov es:[bx+LINE_R_VALIDCOUNT], ax
+	test byte ptr es:[bx+LINE_FLAGS], ML_TWOSIDED
+	jnz flags_two_sided
+	mov dl, RF_CLOSED
+	jmp flags_line_segment
+
+flags_two_sided:
+	push si
+	push di
+	push cx
+	les bx, dword ptr _curline
+	mov cx, es:[bx+SEG_SIDENUM]
+	imul cx, cx, SIDE_SIZE
+	add cx, __g_sides			; cx = side
+	mov si, _frontsector
+	les di, dword ptr _backsector
+
+	heightle di+SECTOR_CEILING, si+SECTOR_FLOOR, flags_closed
+	heightle si+SECTOR_CEILING, di+SECTOR_FLOOR, flags_closed
+	heightle di+SECTOR_CEILING, di+SECTOR_FLOOR, flags_shut
+
+flags_open:
+	; Is there nothing to see? Then it's a line used for triggers
+	xor dl, dl
+	heightne di+SECTOR_CEILING, si+SECTOR_CEILING, flags_done
+	heightne di+SECTOR_FLOOR, si+SECTOR_FLOOR, flags_done
+	mov ax, es:[di+SECTOR_CEILINGPIC]
+	cmp ax, es:[si+SECTOR_CEILINGPIC]
+	jne flags_done
+	mov ax, es:[di+SECTOR_FLOORPIC]
+	cmp ax, es:[si+SECTOR_FLOORPIC]
+	jne flags_done
+	mov ax, es:[di+SECTOR_LIGHT]
+	cmp ax, es:[si+SECTOR_LIGHT]
+	jne flags_done
+	mov es, __g_sides+2
+	mov bx, cx
+	cmp word ptr es:[bx+SIDE_MIDDLE], 0
+	jne flags_done
+	mov dl, RF_IGNORE
+	jmp short flags_done
+
+flags_shut:
+	; The door is closed because the back is shut. Preserve a kind of transparent
+	; door or lift, and skies
+	mov bx, cx
+	heightle si+SECTOR_CEILING, di+SECTOR_CEILING, flags_top_ok
+	push es
+	mov es, __g_sides+2
+	cmp word ptr es:[bx+SIDE_TOP], 0
+	pop es
+	je flags_open
+flags_top_ok:
+	heightle di+SECTOR_FLOOR, si+SECTOR_FLOOR, flags_bottom_ok
+	push es
+	mov es, __g_sides+2
+	cmp word ptr es:[bx+SIDE_BOTTOM], 0
+	pop es
+	je flags_open
+flags_bottom_ok:
+	cmp word ptr es:[di+SECTOR_CEILINGPIC], SKYFLATNUM
+	jne flags_closed
+	cmp word ptr es:[si+SECTOR_CEILINGPIC], SKYFLATNUM
+	jne flags_closed
+	jmp flags_open
+
+flags_closed:
+	mov dl, RF_CLOSED
+flags_done:
+	pop cx
+	pop di
+	pop si
+	les bx, dword ptr _linedef
+flags_line_segment:
+	mov ax, es:[bx+LINE_R_FLAGS]
+	and ax, ML_MAPPED_HIGH shl 8
+	or al, dl
+	mov es:[bx+LINE_R_FLAGS], ax
 	ret
-R_FindDrawSeg_ endp
+recalclineflags endp
 
 
 ifdef TANDY2000

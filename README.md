@@ -190,9 +190,9 @@ playing, the game logic runs up to four times per frame to keep up, so that's sl
 
 |Effective resolution|`-timedemo`|Playing|
 |--------------------|-----------|-------|
-|30x128              |5.3        |2.7    |
-|60x128              |4.1        |2.4    |
-|120x128             |2.8        |1.8    |
+|30x128              |5.3        |2.8    |
+|60x128              |4.2        |2.4    |
+|120x128             |2.9        |1.8    |
 
 ## Tandy 2000
 There's also a version for the [Tandy 2000](https://en.wikipedia.org/wiki/Tandy_2000), a 1983 computer with an 8 MHz 80186 that runs MS-DOS, but isn't IBM PC compatible enough for the other versions.
@@ -217,6 +217,6 @@ Speed of demo3 on an emulated Tandy 2000 with 768 kB, in frames per second:
 
 |Effective resolution|`-timedemo`|Playing|
 |--------------------|-----------|-------|
-|30x128              |5.8        |3.5    |
-|60x128              |4.3        |2.8    |
+|30x128              |5.9        |3.5    |
+|60x128              |4.4        |2.8    |
 |120x128             |2.4        |1.8    |

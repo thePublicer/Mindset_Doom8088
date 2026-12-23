@@ -35,6 +35,7 @@
  *
  *-----------------------------------------------------------------------------*/
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef HAVE_CONFIG_H
@@ -1249,7 +1250,7 @@ static void R_GetColumn(const texture_t __far* texture, int16_t texcolumn, int16
 // R_RenderMaskedSegRange
 //
 
-static void R_RenderMaskedSegRange(const drawseg_t *ds, int16_t x1, int16_t x2)
+WALL_STATIC void R_RenderMaskedSegRange(const drawseg_t *ds, int16_t x1, int16_t x2)
 {
 	draw_column_vars_t dcvars;
 
@@ -1327,7 +1328,7 @@ static void R_RenderMaskedSegRange(const drawseg_t *ds, int16_t x1, int16_t x2)
 }
 
 
-static PUREFUNC boolean R_PointOnSegSide(fixed_t x, fixed_t y, const seg_t __far* line)
+WALL_STATIC PUREFUNC boolean R_PointOnSegSide(fixed_t x, fixed_t y, const seg_t __far* line)
 {
     const int16_t lx = line->v1.x;
     const int16_t ly = line->v1.y;
@@ -1356,13 +1357,25 @@ static PUREFUNC boolean R_PointOnSegSide(fixed_t x, fixed_t y, const seg_t __far
 //
 
 #if defined MACHINE_80186
-// In i_vminda.asm. Returns the last drawseg before ds that has a silhouette or a
-// masked texture and that overlaps with the columns x1 to x2, or NULL.
-const drawseg_t* R_FindDrawSeg(const drawseg_t* ds, int16_t x1, int16_t x2);
-#pragma aux R_FindDrawSeg	\
-	parm [bx] [ax] [dx]		\
-	value [bx]				\
-	modify exact [bx]
+// In i_vminda.asm. Sets floorclip and ceilingclip for the columns of the sprite,
+// and draws the masked textures behind it.
+void R_ClipSprite(const vissprite_t* spr);
+
+typedef char assertVissprite[offsetof(vissprite_t, gx) == 4
+	&& offsetof(vissprite_t, gz) == 12
+	&& offsetof(vissprite_t, startfrac) == 16
+	&& offsetof(vissprite_t, scale) == 20
+	&& offsetof(vissprite_t, xiscale) == 24
+	&& offsetof(vissprite_t, texturemid) == 28
+	&& offsetof(vissprite_t, fracstep) == 32
+	&& offsetof(vissprite_t, lump_num) == 34
+	&& offsetof(vissprite_t, patch_topoffset) == 36
+	&& offsetof(vissprite_t, colormap) == 38
+	&& sizeof(vissprite_t) == 40 ? 1 : -1];
+typedef char assertSpriteframe[offsetof(spriteframe_t, flipmask) == 16
+	&& offsetof(spriteframe_t, rotate) == 17
+	&& sizeof(spriteframe_t) == 18 ? 1 : -1];
+typedef char assertFracstep[(VIEWWINDOWHEIGHT << COLEXTRABITS) == 16384 ? 1 : -1];
 #endif
 
 static void R_DrawSprite (const vissprite_t* spr)
@@ -1370,6 +1383,9 @@ static void R_DrawSprite (const vissprite_t* spr)
     int16_t* clipbot = floorclip;
     int16_t* cliptop = ceilingclip;
 
+#if defined MACHINE_80186
+    R_ClipSprite(spr);
+#else
     fixed_t scale;
     fixed_t lowscale;
 
@@ -1387,11 +1403,6 @@ static void R_DrawSprite (const vissprite_t* spr)
     // (pointer check was originally nonportable
     // and buggy, by going past LEFT end of array):
 
-#if defined MACHINE_80186
-    // R_FindDrawSeg() skips the drawsegs that don't cover the sprite
-    for (const drawseg_t* ds = ds_p; (ds = R_FindDrawSeg(ds, spr->x1, spr->x2)) != NULL; )
-    {
-#else
     const drawseg_t* drawsegs  =_s_drawsegs;
 
     for (const drawseg_t* ds = ds_p; ds-- > drawsegs; )  // new -- killough
@@ -1399,7 +1410,6 @@ static void R_DrawSprite (const vissprite_t* spr)
         // determine if the drawseg obscures the sprite
         if (ds->x1 > spr->x2 || ds->x2 < spr->x1 || (!ds->silhouette && !ds->maskedtexturecol))
             continue;      // does not cover sprite
-#endif
 
         const int16_t r1 = ds->x1 < spr->x1 ? spr->x1 : ds->x1;
         const int16_t r2 = ds->x2 > spr->x2 ? spr->x2 : ds->x2;
@@ -1457,6 +1467,8 @@ static void R_DrawSprite (const vissprite_t* spr)
             }
         }
     }
+
+#endif
 
     // all clipping has been performed, so draw the sprite
     mfloorclip   = clipbot;
@@ -1593,8 +1605,8 @@ static void isort(vissprite_t **s, int16_t n)
 }
 
 #define MAXVISSPRITES 80
-static int16_t num_vissprite;
-static vissprite_t vissprites[MAXVISSPRITES];
+SPRITE_STATIC int16_t num_vissprite;
+SPRITE_STATIC vissprite_t vissprites[MAXVISSPRITES];
 static vissprite_t* vissprite_ptrs[MAXVISSPRITES];
 
 static void R_SortVisSprites (void)
@@ -1695,6 +1707,7 @@ static fixed_t R_ScaleFromGlobalAngle(int16_t x)
 }
 
 
+#if !defined MACHINE_80186	// else it's in i_vminda.asm
 //
 // R_ProjectSprite
 // Generates a vissprite for a thing if it might be visible.
@@ -1703,41 +1716,14 @@ static fixed_t R_ScaleFromGlobalAngle(int16_t x)
 #define MINZ        (FRACUNIT*4)
 #define MAXZ        (FRACUNIT*1280)
 
-#if defined MACHINE_80186
-// In p_minda.asm. The distance of the thing from the view plane, and how far it's
-// to the right of the view direction.
-extern fixed_t sprite_tx, sprite_tz;
-
-typedef char assertFracstep[(VIEWWINDOWHEIGHT << COLEXTRABITS) == 16384 ? 1 : -1];
-
-// Returns (a << FRACBITS) / b
-fixed_t FixedDivIntegers(uint16_t a, uint16_t b);
-#pragma aux FixedDivIntegers =	\
-	"xor dx, dx"				\
-	"div bx"					\
-	"mov cx, ax"				\
-	"xor ax, ax"				\
-	"div bx"					\
-	"mov dx, cx"				\
-	parm [ax] [bx]				\
-	value [dx ax]				\
-	modify exact [ax cx dx]
-#endif
-
 #define SPR_FLIPPED(s, r) (s->flipmask & (1 << r))
 
-WALL_STATIC void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
+static void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
 {
     const fixed_t fx = thing->x;
     const fixed_t fy = thing->y;
     const fixed_t fz = thing->z;
 
-#if defined MACHINE_80186
-    // R_RenderBSPNode() in p_minda.asm has rejected the things that are out of
-    // view. So the others don't have to be loaded to find out.
-    const fixed_t tz = sprite_tz;
-    fixed_t tx = sprite_tx;
-#else
     const fixed_t tr_x = fx - viewx;
     const fixed_t tr_y = fy - viewy;
 
@@ -1760,7 +1746,6 @@ WALL_STATIC void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
     // too far off the side?
     if (D_abs(tx)>(tz<<2))
         return;
-#endif
 
     // decide which patch to use for sprite relative to player
     const spritedef_t __far*   sprdef   = &sprites[thing->sprite];
@@ -1787,11 +1772,7 @@ WALL_STATIC void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
         tx -= ((int32_t)patch->leftoffset) << FRACBITS;
 
     //const fixed_t xscale = FixedDiv(PROJECTION, tz);
-#if defined MACHINE_80186
-    const fixed_t xscale = FixedDivIntegers(VIEWWINDOWWIDTH / 2, tz >> FRACBITS);
-#else
     const fixed_t xscale = PROJECTION / (tz >> FRACBITS);
-#endif
 
     fixed_t xl = CENTERX * FRACUNIT + FixedMul(tx,xscale);
     const int16_t x1 = (xl >> FRACBITS);
@@ -1832,13 +1813,8 @@ WALL_STATIC void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
     }
 
     //vis->scale           = FixedDiv(PROJECTIONY, tz);
-#if defined MACHINE_80186
-    vis->scale           = FixedDivIntegers(VIEWWINDOWHEIGHT, tz >> FRACBITS);
-    vis->fracstep        = ((uint16_t)(tz >> FRACBITS) << 2) | ((uint16_t)tz >> 14);
-#else
     vis->scale           = (VIEWWINDOWHEIGHT * FRACUNIT) / (tz >> FRACBITS);
     vis->fracstep        = tz / (VIEWWINDOWHEIGHT << COLEXTRABITS);
-#endif
     vis->lump_num        = sprframe->lump[rot];
     vis->patch_topoffset = patch->topoffset;
     vis->gx              = fx;
@@ -1878,7 +1854,6 @@ WALL_STATIC void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
         vis->colormap = R_LoadColorMap(lightlevel); // diminished light
 }
 
-#if !defined MACHINE_80186
 //
 // R_AddSprites
 // During BSP traversal, this adds sprites by sector.
@@ -2646,13 +2621,14 @@ static void R_StoreWallRange(const int16_t start, const int16_t stop)
 #endif
 
 
+#if !defined MACHINE_80186	// else it's in i_vminda.asm
 // killough 1/18/98 -- This function is used to fix the automap bug which
 // showed lines behind closed doors simply because the door had a dropoff.
 //
 // cph - converted to R_RecalcLineFlags. This recalculates all the flags for
 // a line, including closure and texture tiling.
 
-WALL_STATIC void R_RecalcLineFlags(void)
+static void R_RecalcLineFlags(void)
 {
     const side_t __far* side = &_g_sides[curline->sidenum];
 
@@ -2699,6 +2675,7 @@ WALL_STATIC void R_RecalcLineFlags(void)
             linedef->r_flags = (RF_IGNORE | (linedef->r_flags & ML_MAPPED));
     }
 }
+#endif
 
 
 #if !defined MACHINE_80186
