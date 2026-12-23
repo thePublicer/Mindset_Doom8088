@@ -638,6 +638,7 @@ void P_DamageMobj(mobj_t __far* target, mobj_t __far* inflictor, mobj_t __far* s
         }
 
       ang >>= ANGLETOFINESHIFT;
+      P_WakeThing(target);
       target->momx += FixedMulAngle(thrust, finecosine(ang));
       target->momy += FixedMulAngle(thrust, finesine(  ang));
     }

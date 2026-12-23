@@ -89,7 +89,11 @@ static void P_SetBox(fixed_t x, fixed_t y)
 #endif
 
 // P_TryMove has already set the box for P_CreateSecNodeList
+#if defined MACHINE_80186
+extern boolean boxisset;	// in p_minda.asm
+#else
 static boolean boxisset = false;
+#endif
 fixed_t   _g_tmfloorz;   // floor you'd hit if free to fall
 fixed_t   _g_tmceilingz; // ceiling of sector you're in
 fixed_t   _g_tmdropoffz; // dropoff on other side of line you're crossing
@@ -248,6 +252,7 @@ boolean P_TeleportMove(mobj_t __far* thing, fixed_t x, fixed_t y, boolean boss)
 
   P_UnsetThingPosition (thing);
 
+  P_WakeThing(thing);
   thing->floorz = _g_tmfloorz;
   thing->ceilingz = _g_tmceilingz;
   thing->dropoffz = _g_tmdropoffz;        // killough 11/98
@@ -275,7 +280,10 @@ boolean P_TeleportMove(mobj_t __far* thing, fixed_t x, fixed_t y, boolean boss)
 // Adjusts tmfloorz and tmceilingz as lines are contacted
 //
 
-static boolean PIT_CheckLine (line_t __far* ld)
+#if !defined MACHINE_80186	// else p_minda.asm needs it
+static
+#endif
+boolean PIT_CheckLine (line_t __far* ld)
 {
   // P_BoxLinesIterator already checked that the line is hit
 
@@ -342,7 +350,10 @@ static boolean PIT_CheckLine (line_t __far* ld)
 // PIT_CheckThing
 //
 
-static boolean PIT_CheckThing(mobj_t __far* thing)
+#if !defined MACHINE_80186	// else p_minda.asm needs it
+static
+#endif
+boolean PIT_CheckThing(mobj_t __far* thing)
 {
   int16_t damage;
 
@@ -705,6 +716,28 @@ static void P_CrossSpecialLine(line_t __far* line, int16_t side, mobj_t __far* t
 
 
 //
+// P_CrossSpecialLines
+// Does the effects of the special lines that P_TryMove has crossed.
+//
+#if !defined MACHINE_80186	// else p_minda.asm needs it
+static
+#endif
+void P_CrossSpecialLines(mobj_t __far* thing, fixed_t oldx, fixed_t oldy)
+{
+    while (_g_numspechit--)
+        if (LN_SPECIAL(_g_spechit[_g_numspechit]))  // see if the line was crossed
+        {
+            int16_t oldside;
+            if ((oldside = P_PointOnLineSide(oldx, oldy, _g_spechit[_g_numspechit])) !=
+                    P_PointOnLineSide(thing->x, thing->y, _g_spechit[_g_numspechit]))
+                P_CrossSpecialLine(_g_spechit[_g_numspechit], oldside, thing);
+        }
+}
+
+
+#if !defined MACHINE_80186
+// The Mindset version is in p_minda.asm
+//
 // P_TryMove
 // Attempt to move to a new position,
 // crossing special lines.
@@ -753,17 +786,11 @@ boolean P_TryMove(mobj_t __far* thing, fixed_t x, fixed_t y)
     // if any special lines were hit, do the effect
 
     if (!(thing->flags & MF_NOCLIP))
-        while (_g_numspechit--)
-            if (LN_SPECIAL(_g_spechit[_g_numspechit]))  // see if the line was crossed
-            {
-                int16_t oldside;
-                if ((oldside = P_PointOnLineSide(oldx, oldy, _g_spechit[_g_numspechit])) !=
-                        P_PointOnLineSide(thing->x, thing->y, _g_spechit[_g_numspechit]))
-                    P_CrossSpecialLine(_g_spechit[_g_numspechit], oldside, thing);
-            }
+        P_CrossSpecialLines(thing, oldx, oldy);
 
     return true;
 }
+#endif
 
 
 static fixed_t  aimslope;

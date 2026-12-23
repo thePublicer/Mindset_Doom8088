@@ -427,6 +427,28 @@ static void P_LoadSideDefs (int16_t lump)
 // though current algorithm is brute-force and unoptimal.
 //
 
+#if defined MACHINE_80186
+// For each block of 256 * 256 units, where R_PointInSubsector in p_minda.asm
+// can start. It fills this when it needs a block for the first time: 0 is
+// unknown, else it's ~node. A row has 32 blocks.
+uint16_t __far* nodeblocks;
+uint16_t nodeblocks_width, nodeblocks_height;	// in units, 0 if there's no table
+
+static void P_InitNodeBlocks(void)
+{
+    const uint16_t columns = (_g_bmapwidth  + 1) / 2;
+    const uint16_t rows    = (_g_bmapheight + 1) / 2;
+
+    nodeblocks_width = 0;
+    if (columns <= 32 && rows <= 128)
+    {
+        nodeblocks = Z_CallocLevel(rows * 32 * sizeof(*nodeblocks));
+        nodeblocks_width  = columns * 256;
+        nodeblocks_height = rows    * 256;
+    }
+}
+#endif
+
 static void P_LoadBlockMap (int16_t lump)
 {
     _g_blockmaplump = W_GetLumpByNumAutoFree(lump);
@@ -441,6 +463,10 @@ static void P_LoadBlockMap (int16_t lump)
     _g_blocklinks = Z_CallocLevel(_g_bmapwidth * _g_bmapheight * sizeof(*_g_blocklinks));
 
     _g_blockmap = _g_blockmaplump+4;
+
+#if defined MACHINE_80186
+    P_InitNodeBlocks();
+#endif
 }
 
 //

@@ -482,7 +482,7 @@ void A_BossDeath(mobj_t __far* mo)
     // scan the remaining thinkers to see
     // if all bosses are dead
     for (th = _g_thinkerclasscap.next; th != &_g_thinkerclasscap; th = th->next)
-        if (th->function == P_MobjThinker)
+        if (P_IsMobjThinker(th->function))
         {
             mobj_t __far* mo2 = (mobj_t __far*) th;
             if (mo2 != mo && mo2->type == mo->type && mo2->health > 0)

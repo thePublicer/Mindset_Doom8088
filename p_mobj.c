@@ -33,6 +33,7 @@
  *
  *-----------------------------------------------------------------------------*/
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "compiler.h"
@@ -61,6 +62,21 @@ void A_CyberAttack(mobj_t __far* actor);
 // Returns true if the mobj is still present.
 //
 
+#if defined MACHINE_80186
+// P_SetMobjState is in p_minda.asm, and it knows these
+#define PLAYER_CHEATS	94
+#define MOBJINFO_SPEED	25
+#define MOBJINFO_SIZE	46
+typedef char checkplayer[offsetof(player_t, cheats) == PLAYER_CHEATS ? 1 : -1];
+typedef char checkspeed[offsetof(mobjinfo_t, speed) == MOBJINFO_SPEED ? 1 : -1];
+typedef char checkinfo[sizeof(mobjinfo_t) == MOBJINFO_SIZE ? 1 : -1];
+
+// Does CF_ENEMY_ROCKETS replace the action of a state?
+boolean P_IsRocketState(mobj_t __far* mobj, statenum_t state)
+{
+    return mobjinfo[mobj->type].missilestate && (state >= mobjinfo[mobj->type].missilestate) && (state < mobjinfo[mobj->type].painstate);
+}
+#else
 boolean P_SetMobjState(mobj_t __far* mobj, statenum_t state)
 {
     const state_t*	st;
@@ -103,6 +119,7 @@ boolean P_SetMobjState(mobj_t __far* mobj, statenum_t state)
 
     return true;
 }
+#endif
 
 
 //
@@ -782,9 +799,7 @@ void P_MobjThinker (mobj_t __far* mobj)
 //interesting.
 //Just cycles through the states. Allows sprite animation to work.
 #if !defined MACHINE_80186
-static
-#endif
-void P_MobjBrainlessThinker(mobj_t __far* mobj)
+static void P_MobjBrainlessThinker(mobj_t __far* mobj)
 {
     // cycle through states,
     // calling action functions at transitions
@@ -799,6 +814,7 @@ void P_MobjBrainlessThinker(mobj_t __far* mobj)
             P_SetMobjState (mobj, mobj->state->nextstate);
     }
 }
+#endif
 
 
 

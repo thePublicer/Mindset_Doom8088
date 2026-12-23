@@ -239,6 +239,7 @@ static fixed_t PUREFUNC P_InterceptVector3(const divline_t *v2, const divline_t 
 // OPTIMIZE: keep this precalculated
 //
 
+#if !defined MACHINE_80186	// else it's in p_minda.asm
 void P_LineOpening(const line_t __far* linedef)
 {
     // moved front and back outside P-LineOpening and changed
@@ -273,6 +274,7 @@ void P_LineOpening(const line_t __far* linedef)
     }
     _g_openrange = _g_opentop - _g_openbottom;
 }
+#endif
 
 //
 // THING POSITION SETTING
@@ -528,38 +530,16 @@ static boolean check_intercept(void)
 }
 
 
-// PIT_AddLineIntercepts.
-// Looks for lines in the given block
-// that intercept the given trace
-// to add to the intercepts list.
-//
-// A line is crossed if its endpoints
-// are on opposite sides of the trace.
-//
-// killough 5/3/98: reformatted, cleaned up
+// P_AddLineIntercept.
+// Adds a line that crosses the given trace to the intercepts list.
 
-static boolean PIT_AddLineIntercepts(line_t __far* ld)
+#if !defined MACHINE_80186	// else p_minda.asm needs it
+static
+#endif
+boolean P_AddLineIntercept(line_t __far* ld)
 {
-  int16_t       s1;
-  int16_t       s2;
   fixed_t   frac;
   divline_t dl;
-
-  // avoid precision problems with two routines
-  if (_g_trace.dx >  FRACUNIT*16 || _g_trace.dy >  FRACUNIT*16 ||
-      _g_trace.dx < -FRACUNIT*16 || _g_trace.dy < -FRACUNIT*16)
-    {
-      s1 = P_PointOnDivlineSide ((fixed_t)ld->v1.x<<FRACBITS, (fixed_t)ld->v1.y<<FRACBITS, &_g_trace);
-      s2 = P_PointOnDivlineSide ((fixed_t)ld->v2.x<<FRACBITS, (fixed_t)ld->v2.y<<FRACBITS, &_g_trace);
-    }
-  else
-    {
-      s1 = P_PointOnLineSide (_g_trace.x, _g_trace.y, ld);
-      s2 = P_PointOnLineSide (_g_trace.x+_g_trace.dx, _g_trace.y+_g_trace.dy, ld);
-    }
-
-  if (s1 == s2)
-    return true;        // line isn't crossed
 
   // hit the line
   P_MakeDivline(ld, &dl);
@@ -577,6 +557,43 @@ static boolean PIT_AddLineIntercepts(line_t __far* ld)
   intercept_p++;
 
   return true;  // continue
+}
+
+// PIT_AddLineIntercepts.
+// Looks for lines in the given block
+// that intercept the given trace
+// to add to the intercepts list.
+//
+// A line is crossed if its endpoints
+// are on opposite sides of the trace.
+//
+// killough 5/3/98: reformatted, cleaned up
+
+#if !defined MACHINE_80186	// else p_minda.asm needs it
+static
+#endif
+boolean PIT_AddLineIntercepts(line_t __far* ld)
+{
+  int16_t       s1;
+  int16_t       s2;
+
+  // avoid precision problems with two routines
+  if (_g_trace.dx >  FRACUNIT*16 || _g_trace.dy >  FRACUNIT*16 ||
+      _g_trace.dx < -FRACUNIT*16 || _g_trace.dy < -FRACUNIT*16)
+    {
+      s1 = P_PointOnDivlineSide ((fixed_t)ld->v1.x<<FRACBITS, (fixed_t)ld->v1.y<<FRACBITS, &_g_trace);
+      s2 = P_PointOnDivlineSide ((fixed_t)ld->v2.x<<FRACBITS, (fixed_t)ld->v2.y<<FRACBITS, &_g_trace);
+    }
+  else
+    {
+      s1 = P_PointOnLineSide (_g_trace.x, _g_trace.y, ld);
+      s2 = P_PointOnLineSide (_g_trace.x+_g_trace.dx, _g_trace.y+_g_trace.dy, ld);
+    }
+
+  if (s1 == s2)
+    return true;        // line isn't crossed
+
+  return P_AddLineIntercept(ld);
 }
 
 //
@@ -660,6 +677,11 @@ static boolean P_TraverseIntercepts(traverser_t func)
     }
   return true;                  // everything was traversed
 }
+
+#if defined MACHINE_80186
+// in p_minda.asm: P_BlockLinesIterator(x, y, PIT_AddLineIntercepts)
+boolean P_BlockLineIntercepts(int16_t x, int16_t y);
+#endif
 
 //
 // P_PathTraverse
@@ -758,7 +780,11 @@ boolean P_PathTraverse(fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2,
   for (count = 0; count < 64; count++)
     {
       if (flags & PT_ADDLINES)
+#if defined MACHINE_80186
+        if (!P_BlockLineIntercepts(mapx, mapy))
+#else
         if (!P_BlockLinesIterator(mapx, mapy,PIT_AddLineIntercepts))
+#endif
           return false; // early out
 
       if (flags & PT_ADDTHINGS)

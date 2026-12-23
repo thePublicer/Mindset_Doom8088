@@ -293,6 +293,24 @@ void    P_RemoveMobj(mobj_t __far* th);
 boolean P_SetMobjState(mobj_t __far* mobj, statenum_t state);
 
 void    P_MobjThinker(mobj_t __far* mobj);
+
+#if defined MACHINE_80186
+// The functions of things that only wait for their next state. P_RunThinkers in
+// p_minda.asm does that itself. It recognizes these by their segment, so they're
+// addresses where there can't be a function, and they can't be called.
+// It gives a thing that doesn't move P_MobjStillThinker instead of P_MobjThinker.
+// Call P_WakeThing before changing its momentum, or before z and floorz become
+// different.
+// Watcom can't make constants of them, because it forgets the segment.
+extern const think_t P_MobjBrainlessThinker;
+extern const think_t P_MobjStillThinker;
+#define P_IsMobjThinker(func) ((func) == P_MobjThinker || (func) == P_MobjStillThinker)
+#define P_WakeThing(mo) do { if ((mo)->thinker.function == P_MobjStillThinker) (mo)->thinker.function = P_MobjThinker; } while (0)
+#else
+#define P_IsMobjThinker(func) ((func) == P_MobjThinker)
+#define P_WakeThing(mo)
+#endif
+
 void    P_InitMobjPool(void);
 void    P_FreePooledMobj(mobj_t __far* mobj);
 

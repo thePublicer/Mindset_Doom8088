@@ -44,19 +44,30 @@ MOBJ_Y			equ 16
 MOBJ_Z			equ 20
 MOBJ_SNEXT		equ 24
 MOBJ_SPREV		equ 28
+; The segment of the functions of things that only wait for their next state.
+; They aren't real functions, see p_mobj.h. P_RunThinkers never calls them.
+THINKER_WAITING	equ 1
+THINKER_STILL	equ 1		; the offset of P_MobjStillThinker
+
+MOBJ_ANGLE		equ 32
 MOBJ_SPRITE		equ 36
+MOBJ_TYPE		equ 37
 MOBJ_FRAME		equ 38
 MOBJ_BNEXT		equ 40
 MOBJ_BPREV		equ 44
 MOBJ_SUBSECTOR	equ 48
 MOBJ_FLOORZ		equ 52
+MOBJ_CEILINGZ	equ 56
+MOBJ_DROPOFFZ	equ 60
 MOBJ_RADIUS		equ 64
+MOBJ_HEIGHT		equ 68
 MOBJ_MOMX		equ 72
 MOBJ_MOMY		equ 76
 MOBJ_MOMZ		equ 80
 MOBJ_TICS		equ 86
 MOBJ_STATE		equ 88
 MOBJ_FLAGS		equ 90
+MOBJ_MOVEDIR	equ 98
 MOBJ_SECTORLIST	equ 110
 
 MF_SPECIAL		equ 1
@@ -64,6 +75,8 @@ MF_SOLID		equ 2
 MF_SHOOTABLE	equ 4
 MF_NOSECTOR		equ 8
 MF_NOBLOCKMAP	equ 16
+MF_DROPOFF_HIGH	equ 4		; high byte of the low word of MF_DROPOFF
+MF_NOCLIP_HIGH	equ 10h		; and of MF_NOCLIP
 MF_COUNTKILL_HIGH equ 40h	; high word of MF_COUNTKILL
 
 ; state_t
@@ -74,6 +87,20 @@ STATE_ACTION	equ 5
 STATE_NEXTSTATE	equ 9
 STATE_SIZE		equ 11
 
+; mobjinfo_t
+MOBJINFO_SPEED	equ 25
+MOBJINFO_SIZE	equ 46
+
+; player_t
+PLAYER_CHEATS	equ 94
+CF_ENEMY_ROCKETS equ 4
+
+; msecnode_t
+SECNODE_SECTOR	equ 0
+SECNODE_TNEXT	equ 12
+
+DI_NODIR		equ 8
+
 ; line_t
 LINE_X1			equ 0
 LINE_Y1			equ 2
@@ -81,6 +108,7 @@ LINE_X2			equ 4
 LINE_Y2			equ 6
 LINE_DX			equ 8
 LINE_DY			equ 10
+LINE_SIDENUM	equ 12
 LINE_BBOX		equ 16
 LINE_SLOPETYPE	equ 27
 LINE_VALIDCOUNT	equ 28
@@ -96,6 +124,10 @@ NODE_DY			equ 6
 NODE_BBOX		equ 8
 NODE_CHILDREN	equ 24
 NODE_SIZE		equ 28
+
+; side_t
+SIDE_SECTOR		equ 0
+SIDE_SIZE		equ 14
 
 ; sector_t
 SECTOR_FLOOR	equ 0
@@ -119,11 +151,16 @@ SEG_LINENUM		equ 14
 SEG_SIZE		equ 18
 
 ; los_t
+LOS_ZSTART		equ 0
 LOS_T2			equ 4
 LOS_START		equ 12
 LOS_DX			equ 20
 LOS_DY			equ 24
+LOS_TOPSLOPE	equ 28
+LOS_BOTTOMSLOPE	equ 32
 LOS_BBOX		equ 36
+LOS_MAXZ		equ 52
+LOS_MINZ		equ 56
 
 MAPBTOFRAC		equ 7
 MAXRADIUS		equ 32
@@ -143,8 +180,12 @@ _DATA segment word public 'DATA'
 	extrn __g_segs:word
 	extrn __g_subsectors:word
 	extrn __g_sectors:word
+	extrn __g_sides:word
 	extrn __g_numsectors:word
 	extrn __g_rejectmatrix:word
+	extrn _nodeblocks:word
+	extrn _nodeblocks_width:word
+	extrn _nodeblocks_height:word
 
 	; r_draw.c
 	extrn _nodes:word
@@ -170,6 +211,18 @@ _DATA segment word public 'DATA'
 	extrn _tmx:word
 	extrn _tmy:word
 	extrn __s_sector_list:word
+	extrn __g_ceilingline:word
+	extrn __g_numspechit:word
+	extrn __g_tmfloorz:word
+	extrn __g_tmceilingz:word
+	extrn __g_tmdropoffz:word
+
+	; p_maputl.c
+	extrn __g_trace:word
+	extrn __g_opentop:word
+	extrn __g_openbottom:word
+	extrn __g_openrange:word
+	extrn __g_lowfloor:word
 
 	; p_sight.c
 	extrn _los:word
@@ -179,9 +232,11 @@ _DATA segment word public 'DATA'
 
 	; info.c
 	extrn _states:word
+	extrn _mobjinfo:word
 
 	; g_game.c
 	extrn __g_respawnmonsters:byte
+	extrn __g_player:byte
 
 ; the last call of R_PointInSubsector
 prevx			dw 0, 0
@@ -196,6 +251,38 @@ _boxlines_count	dw -1		; -1 if they're unknown
 boxlines_box	dw 8 dup (?)
 boxlines		dw MAXBOXLINES dup (?)	; offsets
 
+; see p_mobj.h
+	public _P_MobjBrainlessThinker
+	public _P_MobjStillThinker
+_P_MobjBrainlessThinker	dw 0, THINKER_WAITING
+_P_MobjStillThinker		dw THINKER_STILL, THINKER_WAITING
+
+; P_TryMove has already set the box for P_CreateSecNodeList
+	public _boxisset
+_boxisset		db 0
+
+; the last call of P_CheckSight
+sight_result	db 0
+sight_things	dw 0, 0, 0, 0
+
+; P_Move: which way does a direction go?
+move_x			db 1, 1, 0, -1, -1, -1, 0, 1
+move_y			db 0, 1, 1, 1, 0, -1, -1, -1
+
+; P_IsBehind: the angle of an octant, first of y >= 0, then of y < 0.
+; For each, first |x| <= |y|, then |x| > |y|, for x >= 0 and then for x < 0
+octants			dd 1fffffffh, 000000000h, 40000000h, 7fffffffh
+				dd 0c0000000h, 0e0000000h, 9fffffffh, 80000000h
+
+; for P_BlockLineIntercepts: the start of the trace, rounded up, and how much
+; that is more, / 256
+trace_x			dw ?
+trace_y			dw ?
+trace_fractions	db ?, ?
+
+; for findblocknode
+block_margin	dw ?, ?
+
 ; for P_CrossBSPNode, the rounded values of los
 sight_box		dw ?, ?, ?, ?
 sight_x			dw ?
@@ -204,7 +291,7 @@ sight_endx		dw ?
 sight_endy		dw ?
 sight_seg		dw ?
 sight_axis		db ?		; is the trace horizontal or vertical?
-				db ?
+sight_flat		db ?		; or almost, so that the high word of dx or dy is 0?
 
 ; for R_RenderBSPNode
 view_cos		dw ?		; viewcos / 4
@@ -214,8 +301,15 @@ last_colormap	dw ?		; and its color map
 _DATA ends
 
 	extrn P_MobjThinker_:far
-	extrn P_MobjBrainlessThinker_:far
-	extrn P_SetMobjState_:far
+	extrn A_CyberAttack_:far
+	extrn P_RemoveMobj_:far
+	extrn P_IsRocketState_:far
+	extrn PIT_CheckThing_:far
+	extrn PIT_CheckLine_:far
+	extrn P_CrossSpecialLines_:far
+	extrn P_MoveBlocked_:far
+	extrn PIT_AddLineIntercepts_:far
+	extrn P_AddLineIntercept_:far
 	extrn P_IsLineCrossingTrace_:far
 	extrn P_CrossSightLine_:far
 	extrn P_CreateSecNodeList_:far
@@ -555,6 +649,92 @@ P_PointOnLineSide_ endp
 
 
 ;
+; Finds the deepest node that has a whole block of 256 * 256 units at one side
+; of all the nodes above it. So the search for a point in that block can start
+; there. The block is made 1 unit larger, to be safe for points that are rounded.
+;
+; input:
+;   si = x >> 16, relative to the origin of the map
+;   di = y >> 16, relative to the origin of the map
+;
+; output:
+;   ax = node or subsector, changes bx, cx, dx, si, di, es
+;
+BLOCK_RADIUS	equ 128+2
+
+findblocknode proc near
+	; the center of the block
+	and si, 0ff00h
+	add si, 128
+	add si, __g_bmaporgx+2
+	and di, 0ff00h
+	add di, 128
+	add di, __g_bmaporgy+2
+	mov es, _nodes+2
+	mov ax, _numnodes
+	dec ax
+
+fbn_loop:
+	push ax
+	imul bx, ax, NODE_SIZE
+	add bx, _nodes
+
+	; How much can the cross product below differ inside the block?
+	mov ax, es:[bx+NODE_DX]
+	cwd
+	xor ax, dx
+	sub ax, dx				; |dx|
+	mov cx, ax
+	mov ax, es:[bx+NODE_DY]
+	cwd
+	xor ax, dx
+	sub ax, dx				; |dy|
+	add ax, cx
+	mov dx, BLOCK_RADIUS
+	mul dx
+	mov block_margin, ax
+	mov block_margin+2, dx
+
+	; y * dx - x * dy
+	mov ax, si
+	sub ax, es:[bx+NODE_X]
+	imul word ptr es:[bx+NODE_DY]
+	push dx
+	push ax
+	mov ax, di
+	sub ax, es:[bx+NODE_Y]
+	imul word ptr es:[bx+NODE_DX]
+	pop cx
+	sub ax, cx
+	pop cx
+	sbb dx, cx
+	mov cx, NODE_CHILDREN+2	; back
+	jns fbn_back
+	mov cx, NODE_CHILDREN	; front
+	neg dx
+	neg ax
+	sbb dx, 0
+fbn_back:
+	cmp dx, block_margin+2
+	jb fbn_found
+	ja fbn_oneside
+	cmp ax, block_margin
+	jbe fbn_found
+fbn_oneside:
+	pop ax
+	add bx, cx
+	mov ax, es:[bx]
+	test ax, ax
+	jns fbn_loop
+	ret
+
+fbn_found:
+	pop ax
+	ret
+findblocknode endp
+
+
+;
 ; subsector_t __far* R_PointInSubsector(fixed_t x, fixed_t y)
 ;
 ; input:
@@ -602,8 +782,43 @@ pis_new:
 	dec ax
 	js pis_trivial			; no nodes, so there's one subsector
 
+	; Which node is the first one that can have the block of the point at both
+	; sides? A row of nodeblocks has 32 words.
+	mov di, cx
+	sub di, __g_bmaporgy+2
+	cmp di, _nodeblocks_height
+	jae pis_start
+	mov si, dx
+	sub si, __g_bmaporgx+2
+	cmp si, _nodeblocks_width
+	jae pis_start
+	mov bx, di
+	xor bl, bl
+	shr bx, 2
+	mov ax, si
+	mov al, ah
+	xor ah, ah
+	shl ax, 1
+	add bx, ax
+	les ax, dword ptr _nodeblocks
+	add bx, ax
+	mov ax, es:[bx]
+	not ax					; 0 if it's unknown
+	cmp ax, -1
+	jne pis_start
+	push es
+	push bx
+	call findblocknode
+	pop bx
+	pop es
+	mov es:[bx], ax
+	not word ptr es:[bx]
+
+pis_start:
 	push ds
 	mov ds, _nodes+2
+	test ax, ax
+	js pis_found
 
 pis_loop:
 	imul bx, ax, NODE_SIZE
@@ -1138,6 +1353,14 @@ addthings endp
 	public P_SetBox_
 P_SetBox_ proc far
 	push si
+	les si, dword ptr _tmthing
+	call setbox
+	pop si
+	ret
+P_SetBox_ endp
+
+; es:si = tmthing
+setbox proc near
 	mov _tmx, ax
 	mov __g_tmbbox+BOXLEFT*4, ax
 	mov __g_tmbbox+BOXRIGHT*4, ax
@@ -1146,7 +1369,6 @@ P_SetBox_ proc far
 	mov __g_tmbbox+BOXTOP*4, bx
 	mov __g_tmbbox+BOXBOTTOM*4, bx
 	mov _tmy+2, cx
-	les si, dword ptr _tmthing
 	mov ax, es:[si+MOBJ_RADIUS+2]
 	mov bx, ax
 	add ax, dx
@@ -1158,9 +1380,8 @@ P_SetBox_ proc far
 	mov __g_tmbbox+BOXTOP*4+2, ax
 	sub cx, bx
 	mov __g_tmbbox+BOXBOTTOM*4+2, cx
-	pop si
 	ret
-P_SetBox_ endp
+setbox endp
 
 
 ; ax = floor(a)
@@ -1529,6 +1750,280 @@ bli_side endp
 
 
 ;
+; void P_LineOpening(const line_t __far* linedef)
+;
+; Sets opentop, openbottom, openrange and lowfloor to the window through a two
+; sided line.
+;
+; input:
+;   dx:ax = linedef
+;
+	public P_LineOpening_
+P_LineOpening_ proc far
+	push bx
+	push si
+	mov bx, ax
+	mov es, dx
+	mov ax, es:[bx+LINE_SIDENUM+2]
+	cmp ax, -1
+	je plo_onesided
+
+	; es:bx and es:si = sectors
+	mov bx, es:[bx+LINE_SIDENUM]
+	imul bx, bx, SIDE_SIZE
+	imul si, ax, SIDE_SIZE
+	mov ax, __g_sides
+	add bx, ax
+	add si, ax
+	mov es, __g_sides+2
+	mov bx, es:[bx+SIDE_SECTOR]
+	mov si, es:[si+SIDE_SECTOR]
+	mov es, __g_sectors+2
+
+	; the highest floor
+	mov ax, es:[bx+SECTOR_FLOOR]
+	mov dx, es:[bx+SECTOR_FLOOR+2]
+	cmp dx, es:[si+SECTOR_FLOOR+2]
+	jg plo_floor
+	jl plo_swap
+	cmp ax, es:[si+SECTOR_FLOOR]
+	jae plo_floor
+plo_swap:
+	xchg bx, si
+	mov ax, es:[bx+SECTOR_FLOOR]
+	mov dx, es:[bx+SECTOR_FLOOR+2]
+plo_floor:
+	mov __g_openbottom, ax
+	mov __g_openbottom+2, dx
+	mov ax, es:[si+SECTOR_FLOOR]
+	mov __g_lowfloor, ax
+	mov ax, es:[si+SECTOR_FLOOR+2]
+	mov __g_lowfloor+2, ax
+
+	; the lowest ceiling
+	mov ax, es:[bx+SECTOR_CEILING]
+	mov dx, es:[bx+SECTOR_CEILING+2]
+	cmp dx, es:[si+SECTOR_CEILING+2]
+	jl plo_ceiling
+	jg plo_otherceiling
+	cmp ax, es:[si+SECTOR_CEILING]
+	jbe plo_ceiling
+plo_otherceiling:
+	mov ax, es:[si+SECTOR_CEILING]
+	mov dx, es:[si+SECTOR_CEILING+2]
+plo_ceiling:
+	mov __g_opentop, ax
+	mov __g_opentop+2, dx
+	sub ax, __g_openbottom
+	sbb dx, __g_openbottom+2
+plo_return:
+	mov __g_openrange, ax
+	mov __g_openrange+2, dx
+	pop si
+	pop bx
+	ret
+
+plo_onesided:
+	xor ax, ax
+	xor dx, dx
+	jmp plo_return
+P_LineOpening_ endp
+
+
+; Jumps to label if value isn't in -16.0 ... 16.0. Changes ax
+iflong macro value, label
+	local no
+	mov ax, value+2
+	add ax, 16
+	cmp ax, 32
+	ja label
+	jb no
+	cmp word ptr value, 0
+	jne label
+no:
+endm
+
+;
+; boolean P_BlockLineIntercepts(int16_t x, int16_t y)
+;
+; It's P_BlockLinesIterator with PIT_AddLineIntercepts. The check at which sides
+; of the trace the ends of a line are is P_PointOnDivlineSide.
+;
+; input:
+;   ax = x
+;   dx = y
+;
+; output:
+;   al
+;
+	public P_BlockLineIntercepts_
+P_BlockLineIntercepts_ proc far
+	push bx
+	push cx
+	push si
+	push di
+	push bp
+	push es
+	cmp ax, __g_bmapwidth
+	jae abl_nothing			; or if it's negative
+	cmp dx, __g_bmapheight
+	jb abl_inside
+abl_nothing:
+	jmp abl_return_true
+
+abl_inside:
+	mov cx, ax
+	mov ax, dx
+	mul __g_bmapwidth
+	add ax, cx
+	shl ax, 1
+	mov bx, ax
+	add bx, __g_blockmap
+	mov es, __g_blockmap+2
+	mov si, es:[bx]
+	shl si, 1
+	add si, __g_blockmaplump
+	inc si					; skip the 0
+	inc si
+
+	; bp = 0 if P_PointOnDivlineSide can be used and the trace isn't parallel to
+	; an axis
+	mov bp, 1
+	mov ax, __g_trace+DL_DX
+	or ax, __g_trace+DL_DX+2
+	jz abl_slow
+	mov ax, __g_trace+DL_DY
+	or ax, __g_trace+DL_DY+2
+	jz abl_slow
+	iflong __g_trace+DL_DX, abl_fast
+	iflong __g_trace+DL_DY, abl_fast
+	jmp short abl_slow
+abl_fast:
+	dec bp
+abl_slow:
+
+	mov ax, __g_trace+DL_X
+	neg ax
+	mov trace_fractions, ah
+	mov ax, __g_trace+DL_X+2
+	adc ax, 0
+	mov trace_x, ax
+	mov ax, __g_trace+DL_Y
+	neg ax
+	mov trace_fractions+1, ah
+	mov ax, __g_trace+DL_Y+2
+	adc ax, 0
+	mov trace_y, ax
+
+	mov es, __g_lines+2
+	mov ds, __g_blockmaplump+2
+	cld
+
+	; ds:si = list, es = segment of the lines, bp
+abl_line:
+	lodsw
+	cmp ax, -1
+	je abl_return_true
+	imul bx, ax, LINE_SIZE
+	add bx, ss:__g_lines
+	mov ax, ss:_validcount
+	cmp es:[bx+LINE_VALIDCOUNT], ax
+	je abl_line				; line has already been checked
+	mov es:[bx+LINE_VALIDCOUNT], ax
+	push si
+	test bp, bp
+	jnz abl_callslow
+
+	mov si, es:[bx+LINE_X1]
+	mov di, es:[bx+LINE_Y1]
+	call traceside
+	push ax
+	mov si, es:[bx+LINE_X2]
+	mov di, es:[bx+LINE_Y2]
+	call traceside
+	pop cx
+	pop si
+	cmp ax, cx
+	je abl_line				; line isn't crossed
+
+	push ds
+	push es
+	push ss
+	pop ds
+	mov ax, bx
+	mov dx, es
+	call P_AddLineIntercept_
+abl_called:
+	pop es
+	pop ds
+	test al, al
+	jnz abl_line
+	jmp short abl_return	; return false
+
+abl_callslow:
+	pop si
+	push ds
+	push es
+	push ss
+	pop ds
+	mov ax, bx
+	mov dx, es
+	call PIT_AddLineIntercepts_
+	jmp abl_called
+
+abl_return_true:
+	mov al, 1
+abl_return:
+	push ss
+	pop ds
+	pop es
+	pop bp
+	pop di
+	pop si
+	pop cx
+	pop bx
+	ret
+P_BlockLineIntercepts_ endp
+
+; P_PointOnDivlineSide for _g_trace and a point with integer coordinates
+;
+; input:
+;   si = x
+;   di = y
+;
+; output:
+;   ax = 0 (front) or 1 (back), changes cx, dx, si, di
+traceside proc near
+	sub si, ss:trace_x
+	sub di, ss:trace_y
+
+	; Try to quickly decide by looking at sign bits
+	mov ax, si
+	xor ax, ss:__g_trace+DL_DY+2
+	mov cx, ss:__g_trace+DL_DX+2
+	mov dx, di
+	xor dx, cx
+	xor dx, ax
+	jns trs_calculate
+	rol ax, 1
+	and ax, 1				; is it dy ^ x < 0?
+	ret
+
+trs_calculate:
+	mov ax, word ptr ss:trace_fractions
+	mov dx, ss:__g_trace+DL_DY+2
+	push bx
+	call crossproduct
+	pop bx
+	mov ax, 0
+	jl trs_front
+	inc ax
+trs_front:
+	ret
+traceside endp
+
+
+;
 ; boolean P_BoxThingsIterator(boolean func(mobj_t __far*))
 ;
 ; Calls func for all the things that tmthing would touch at (tmx, tmy), until it
@@ -1574,6 +2069,7 @@ P_BoxThingsIterator_ proc far
 	mov [bp-BI_X], ax
 	shl bx, 2
 	mov [bp-BI_WIDTH], bx
+	mov cx, [bp-BI_RADIUS]	; cx stays the same, func keeps it too
 	mov es, __g_blocklinks+2
 
 bti_column:
@@ -1631,7 +2127,7 @@ bti_thing:
 	; Most things are too far away. Their distance is > blockdist if the
 	; distance between the high words is, else calculate it.
 	mov di, es:[bx+MOBJ_RADIUS+2]
-	add di, [bp-BI_RADIUS]			; blockdist, an integer
+	add di, cx				; blockdist, an integer
 	mov si, di
 	shl si, 1
 	mov ax, es:[bx+MOBJ_X+2]
@@ -1645,7 +2141,6 @@ bti_thing:
 	cmp ax, si
 	ja bti_next
 
-	xor cx, cx
 	mov ax, es:[bx+MOBJ_X]
 	mov dx, es:[bx+MOBJ_X+2]
 	sub ax, _tmx
@@ -1655,8 +2150,7 @@ bti_thing:
 	neg ax
 	sbb dx, 0
 bti_xpositive:
-	sub ax, cx
-	sbb dx, di
+	cmp dx, di
 	jge bti_next			; didn't hit it
 
 	mov ax, es:[bx+MOBJ_Y]
@@ -1668,8 +2162,7 @@ bti_xpositive:
 	neg ax
 	sbb dx, 0
 bti_ypositive:
-	sub ax, cx
-	sbb dx, di
+	cmp dx, di
 	jge bti_next
 
 	; don't clip against self
@@ -1766,6 +2259,33 @@ P_SetThingPosition_ proc far
 	add di, SECTOR_THINGLIST
 	linkthing MOBJ_SNEXT, MOBJ_SPREV
 
+	; When P_TryMove found no lines, the thing is only in this sector. If that's
+	; the only one in the old list too, then P_CreateSecNodeList changes nothing.
+	cmp ss:_boxisset, 0
+	je stp_newlist
+	cmp ss:_boxlines_count, 0
+	jne stp_newlist
+	les bx, dword ptr ss:__s_sector_list
+	mov ax, es
+	or ax, bx
+	jz stp_newlist
+	mov ax, [si+MOBJ_SPREV]
+	sub ax, SECTOR_THINGLIST
+	cmp ax, es:[bx+SECNODE_SECTOR]
+	jne stp_newlist
+	mov ax, [si+MOBJ_SPREV+2]
+	cmp ax, es:[bx+SECNODE_SECTOR+2]
+	jne stp_newlist
+	mov ax, es:[bx+SECNODE_TNEXT]
+	or ax, es:[bx+SECNODE_TNEXT+2]
+	jnz stp_newlist
+	mov [si+MOBJ_SECTORLIST], bx
+	mov [si+MOBJ_SECTORLIST+2], es
+	mov ss:__s_sector_list, ax
+	mov ss:__s_sector_list+2, ax
+	jmp short stp_blockmap
+
+stp_newlist:
 	mov ax, si
 	mov dx, ds
 	push ds
@@ -1872,10 +2392,49 @@ sectornum macro register
 	imul register, register, 49717-65536
 endm
 
+; Sets the start, the end, the length and the bounding box of los for one axis
 ;
-; boolean P_IsSightRejected(mobj_t __far* t1, mobj_t __far* t2)
+; input:
+;   ds:si = t1
+;   es:di = t2
 ;
-; Is the sight between the sectors of two things rejected by the REJECT table?
+; Changes ax, bx, cx, dx
+sighttrace macro offs, position, low, high
+	local backwards, done
+	mov bx, [si+position]
+	mov cx, [si+position+2]
+	mov ss:_los+LOS_START+offs, bx
+	mov ss:_los+LOS_START+offs+2, cx
+	mov ax, es:[di+position]
+	mov dx, es:[di+position+2]
+	mov ss:_los+LOS_T2+offs, ax
+	mov ss:_los+LOS_T2+offs+2, dx
+	sub ax, bx
+	sbb dx, cx
+	mov ss:_los+LOS_DX+offs, ax
+	mov ss:_los+LOS_DX+offs+2, dx
+	js backwards
+	mov ss:_los+LOS_BBOX+low*4, bx
+	mov ss:_los+LOS_BBOX+low*4+2, cx
+	add ax, bx
+	adc dx, cx
+	mov ss:_los+LOS_BBOX+high*4, ax
+	mov ss:_los+LOS_BBOX+high*4+2, dx
+	jmp short done
+backwards:
+	mov ss:_los+LOS_BBOX+high*4, bx
+	mov ss:_los+LOS_BBOX+high*4+2, cx
+	add ax, bx
+	adc dx, cx
+	mov ss:_los+LOS_BBOX+low*4, ax
+	mov ss:_los+LOS_BBOX+low*4+2, dx
+done:
+endm
+
+;
+; boolean P_CheckSight(mobj_t __far* t1, mobj_t __far* t2)
+;
+; Returns true if a straight line between t1 and t2 is unobstructed.
 ;
 ; input:
 ;   dx:ax = t1
@@ -1884,31 +2443,157 @@ endm
 ; output:
 ;   al
 ;
-	public P_IsSightRejected_
-P_IsSightRejected_ proc far
+	public P_CheckSight_
+P_CheckSight_ proc far
+	; the same things as the last time?
+	cmp ax, sight_things
+	jne cs_new
+	cmp bx, sight_things+4
+	jne cs_new
+	cmp dx, sight_things+2
+	jne cs_new
+	cmp cx, sight_things+6
+	jne cs_new
+	mov al, sight_result
+	ret
+
+cs_new:
+	mov sight_things, ax
+	mov sight_things+2, dx
+	mov sight_things+4, bx
+	mov sight_things+6, cx
 	push si
+	push di
+	push dx
+
+	; Is the sight between their sectors rejected by the REJECT table?
 	mov si, ax
+	mov di, bx
 	mov es, dx
-	les si, es:[si+MOBJ_SUBSECTOR]
-	mov ax, es:[si]
+	les bx, es:[si+MOBJ_SUBSECTOR]
+	mov ax, es:[bx]
 	sectornum ax
 	mov es, cx
-	les bx, es:[bx+MOBJ_SUBSECTOR]
+	les bx, es:[di+MOBJ_SUBSECTOR]
 	mov bx, es:[bx]
 	sectornum bx
 	mul __g_numsectors
 	add bx, ax
+	mov ax, cx
 	mov cl, bl
 	sar bx, 3
-	les si, dword ptr __g_rejectmatrix
-	mov al, es:[bx+si]
+	mov es, __g_rejectmatrix+2
+	add bx, __g_rejectmatrix
+	mov dl, es:[bx]
+	mov es, ax
 	and cl, 7
-	shr al, cl
-	and al, 1
+	shr dl, cl
+	pop ds
+	test dl, 1
+	jz cs_notrejected
+	xor ax, ax
+	jmp cs_return
+
+	; ds:si = t1, es:di = t2
+cs_notrejected:
+	; same subsector? obviously visible
+	mov ax, [si+MOBJ_SUBSECTOR]
+	cmp ax, es:[di+MOBJ_SUBSECTOR]
+	jne cs_trace
+	mov ax, [si+MOBJ_SUBSECTOR+2]
+	cmp ax, es:[di+MOBJ_SUBSECTOR+2]
+	jne cs_trace
+	mov al, 1
+	jmp cs_return
+
+	; Look from the eyes of t1 to any part of t2
+cs_trace:
+	inc ss:_validcount
+
+	; z + height - height / 4
+	mov ax, [si+MOBJ_HEIGHT]
+	mov dx, [si+MOBJ_HEIGHT+2]
+	mov bx, ax
+	mov cx, dx
+	sar cx, 1
+	rcr bx, 1
+	sar cx, 1
+	rcr bx, 1
+	sub ax, bx
+	sbb dx, cx
+	add ax, [si+MOBJ_Z]
+	adc dx, [si+MOBJ_Z+2]
+	mov ss:_los+LOS_ZSTART, ax
+	mov ss:_los+LOS_ZSTART+2, dx
+
+	mov bx, es:[di+MOBJ_Z]
+	mov cx, es:[di+MOBJ_Z+2]
+	sub bx, ax
+	sbb cx, dx
+	mov ss:_los+LOS_BOTTOMSLOPE, bx
+	mov ss:_los+LOS_BOTTOMSLOPE+2, cx
+	add bx, es:[di+MOBJ_HEIGHT]
+	adc cx, es:[di+MOBJ_HEIGHT+2]
+	mov ss:_los+LOS_TOPSLOPE, bx
+	mov ss:_los+LOS_TOPSLOPE+2, cx
+
+	sighttrace 0, MOBJ_X, BOXLEFT, BOXRIGHT
+	sighttrace 4, MOBJ_Y, BOXBOTTOM, BOXTOP
+
+	push ss
+	pop ds
+	xor ax, ax
+	mov _los+LOS_MINZ, ax
+	mov _los+LOS_MINZ+2, 8000h
+	dec ax
+	mov _los+LOS_MAXZ, ax
+	mov _los+LOS_MAXZ+2, 7fffh
+
+	mov ax, _numnodes
+	dec ax					; the head node is the last node output
+	push cs
+	call near ptr P_CrossBSPNode_
+
+cs_return:
+	push ss
+	pop ds
+	mov sight_result, al
+	pop di
 	pop si
 	ret
-P_IsSightRejected_ endp
+P_CheckSight_ endp
 
+
+; dx:ax = di * b - si * a, with the flags for jl. If the products have different
+; signs then only the sign of dx is right, and dx isn't 0.
+;
+; a and b must not be 0. Changes si and di.
+compareproducts macro a, b
+	local calculate, done
+	mov ax, di
+	xor ax, b
+	push ax
+	xor ax, si
+	xor ax, a
+	pop ax
+	jns calculate			; the products have the same sign
+	test si, si
+	jz calculate
+	test di, di
+	jz calculate
+	mov dx, ax
+	or dx, 1
+	jmp short done
+calculate:
+	mov ax, si
+	imul a
+	xchg ax, di
+	mov si, dx				; si:di = left
+	imul b					; dx:ax = right
+	sub ax, di
+	sbb dx, si
+done:
+endm
 
 ;
 ; P_DivlineSide for a point and a line with integer coordinates
@@ -1928,13 +2613,7 @@ divlineside proc near
 	test dx, dx
 	jz ds_horizontal
 
-	mov ax, si
-	imul dx
-	xchg ax, di
-	mov si, dx				; si:di = left
-	imul cx					; dx:ax = right
-	sub ax, di
-	sbb dx, si
+	compareproducts dx, cx
 	jl ds_front
 	or ax, dx
 	jz ds_on
@@ -2025,6 +2704,13 @@ P_CrossBSPNode_ proc far
 	or ax, _los+LOS_DY+2
 	jz cbn_axis
 	mov sight_axis, 0
+	mov sight_flat, 0
+	cmp _los+LOS_DX+2, 0
+	je cbn_flat
+	cmp _los+LOS_DY+2, 0
+	jne cbn_axis
+cbn_flat:
+	mov sight_flat, 1
 cbn_axis:
 	pop ax
 
@@ -2049,16 +2735,11 @@ P_CrossBSPNode_ endp
 ; input:
 ;   es:bx = node, cx = node.dx, bp = node.dy
 nodeproduct macro x, y
-	mov ax, x
-	sub ax, es:[bx+NODE_X]
-	imul bp
-	mov si, ax
-	mov di, dx
-	mov ax, y
-	sub ax, es:[bx+NODE_Y]
-	imul cx
-	sub ax, si
-	sbb dx, di
+	mov si, x
+	sub si, es:[bx+NODE_X]
+	mov di, y
+	sub di, es:[bx+NODE_Y]
+	compareproducts bp, cx
 endm
 
 ; A node that's parallel to an axis.
@@ -2289,14 +2970,22 @@ crossnode endp
 ;   al = 0 (front), 1 (back) or 2 (on), changes cx, dx, si, di
 tracesigns proc near
 	sub si, sight_x
+	sub di, sight_y
+	cmp sight_flat, 0
+	jne ts_flat
+	compareproducts <word ptr _los+LOS_DY+2>, <word ptr _los+LOS_DX+2>
+	jl ts_front
+	or ax, dx
+	jz ts_on
+	mov al, 1
+	ret
+ts_flat:
 	mov ax, si
 	imul word ptr _los+LOS_DY+2
-	mov cx, ax
-	mov si, dx				; si:cx = left
-	mov ax, di
-	sub ax, sight_y
+	xchg ax, di
+	mov si, dx				; si:di = left
 	imul word ptr _los+LOS_DX+2
-	sub ax, cx
+	sub ax, di
 	sbb dx, si
 	jl ts_front
 	or ax, dx
@@ -2356,11 +3045,33 @@ rt_next:
 
 ; ds:bx = thinker
 rt_loop:
+	cmp word ptr [bx+TH_FUNCTION+2], THINKER_WAITING
+	jne rt_notwaiting
+rt_wait:
+	dec word ptr [bx+MOBJ_TICS]
+	jg rt_next
+	jz rt_nextstate
+
+	; it was -1
+	inc word ptr [bx+MOBJ_TICS]
+
+	; check for nightmare respawn
+	cmp ss:__g_respawnmonsters, 0
+	je rt_next
+	cmp word ptr [bx+TH_FUNCTION], THINKER_STILL
+	jne rt_next
+	test word ptr [bx+MOBJ_FLAGS+2], MF_COUNTKILL_HIGH
+	jz rt_next
+	mov word ptr [bx+TH_FUNCTION], offset P_MobjThinker_
+	mov word ptr [bx+TH_FUNCTION+2], seg P_MobjThinker_
+	jmp short rt_call
+
+rt_notwaiting:
 	mov ax, [bx+TH_FUNCTION]
 	cmp ax, offset P_MobjThinker_
-	jne rt_notmobjthinker
+	jne rt_other
 	cmp word ptr [bx+TH_FUNCTION+2], seg P_MobjThinker_
-	jne rt_notmobjthinker
+	jne rt_other
 
 	; does it move?
 	mov ax, [bx+MOBJ_MOMX]
@@ -2376,49 +3087,9 @@ rt_loop:
 	mov ax, [bx+MOBJ_Z+2]
 	cmp ax, [bx+MOBJ_FLOORZ+2]
 	jne rt_call
-
-	dec word ptr [bx+MOBJ_TICS]
-	jg rt_next
-	js rt_forever			; it was -1
-	jmp rt_nextstate
-
-; It has no function, and that's how the list ends
-rt_nofunction:
-	cmp bx, offset DGROUP:__g_thinkerclasscap
-	jne rt_next
-	mov ax, ds
-	mov dx, ss
-	cmp ax, dx
-	jne rt_next
-
-	pop es
-	pop di
-	pop si
-	pop dx
-	pop cx
-	pop bx
-	ret
-
-rt_forever:
-	inc word ptr [bx+MOBJ_TICS]
-
-	; check for nightmare respawn
-	cmp ss:__g_respawnmonsters, 0
-	je rt_next
-	test word ptr [bx+MOBJ_FLAGS+2], MF_COUNTKILL_HIGH
-	jz rt_next
-	jmp short rt_call
-
-rt_notmobjthinker:
-	cmp ax, offset P_MobjBrainlessThinker_
-	jne rt_other
-	cmp word ptr [bx+TH_FUNCTION+2], seg P_MobjBrainlessThinker_
-	jne rt_other
-	dec word ptr [bx+MOBJ_TICS]
-	jg rt_next
-	jz rt_nextstate
-	inc word ptr [bx+MOBJ_TICS]	; it was -1
-	jmp rt_next
+	mov word ptr [bx+TH_FUNCTION], THINKER_STILL
+	mov word ptr [bx+TH_FUNCTION+2], THINKER_WAITING
+	jmp rt_wait
 
 rt_other:
 	or ax, [bx+TH_FUNCTION+2]
@@ -2437,6 +3108,26 @@ rt_call:
 	mov bx, si
 	mov ds, di
 	jmp rt_loop
+
+; It has no function, and that's how the list ends
+rt_nofunction:
+	cmp bx, offset DGROUP:__g_thinkerclasscap
+	jne rt_notlast
+	mov ax, ds
+	mov dx, ss
+	cmp ax, dx
+	jne rt_notlast
+
+	pop es
+	pop di
+	pop si
+	pop dx
+	pop cx
+	pop bx
+	ret
+
+rt_notlast:
+	jmp rt_next
 
 ; It's P_SetMobjState. Most states only change how the thing looks.
 rt_nextstate:
@@ -2462,17 +3153,518 @@ rt_nextstate:
 rt_setmobjstate:
 	mov si, [bx+TH_NEXT]
 	mov di, [bx+TH_NEXT+2]
-	mov ax, bx
+	mov cx, bx
 	mov dx, ds
-	mov bx, [bx+MOBJ_STATE]
 	push ss
 	pop ds
-	mov bx, [bx+STATE_NEXTSTATE]
-	call P_SetMobjState_
+	mov bx, ax
+	mov ax, cx
+	push cs
+	call near ptr P_SetMobjState_
 	mov bx, si
 	mov ds, di
 	jmp rt_loop
 P_RunThinkers_ endp
+
+
+;
+; boolean P_SetMobjState(mobj_t __far* mobj, statenum_t state)
+;
+; Returns true if the mobj is still present.
+;
+; input:
+;   dx:ax = mobj
+;   bx = state
+;
+; output:
+;   al
+;
+	public P_SetMobjState_
+P_SetMobjState_ proc far
+	push si
+	push di
+	push es
+	mov si, ax
+
+sms_loop:
+	mov es, dx
+	test bx, bx
+	jz sms_null
+	imul di, bx, STATE_SIZE
+	add di, offset DGROUP:_states
+	mov es:[si+MOBJ_STATE], di
+	mov ax, [di+STATE_TICS]
+	mov es:[si+MOBJ_TICS], ax
+	mov al, [di+STATE_SPRITE]
+	mov es:[si+MOBJ_SPRITE], al
+	mov ax, [di+STATE_FRAME]
+	mov es:[si+MOBJ_FRAME], ax
+
+	; Call action functions when the state is set
+	mov ax, [di+STATE_ACTION]
+	or ax, [di+STATE_ACTION+2]
+	jz sms_noaction
+	push dx
+	test byte ptr __g_player+PLAYER_CHEATS, CF_ENEMY_ROCKETS
+	jnz sms_cheat
+sms_action:
+	mov ax, si
+	call dword ptr [di+STATE_ACTION]
+sms_actiondone:
+	pop dx
+	mov es, dx
+sms_noaction:
+	mov bx, [di+STATE_NEXTSTATE]
+	cmp word ptr es:[si+MOBJ_TICS], 0
+	je sms_loop
+	mov al, 1
+sms_return:
+	pop es
+	pop di
+	pop si
+	ret
+
+sms_null:
+	mov es:[si+MOBJ_STATE], bx
+	mov ax, si
+	call P_RemoveMobj_
+	xor ax, ax
+	jmp sms_return
+
+sms_cheat:
+	push dx
+	mov ax, si
+	call P_IsRocketState_
+	pop dx
+	test al, al
+	jz sms_action
+	mov ax, si
+	call A_CyberAttack_
+	jmp sms_actiondone
+P_SetMobjState_ endp
+
+
+; Is dx:ax > 24.0? Then jump to label.
+ifabove24 macro label
+	local no
+	cmp dx, 24
+	jg label
+	jne no
+	test ax, ax
+	jnz label
+no:
+endm
+
+;
+; boolean P_TryMove(mobj_t __far* thing, fixed_t x, fixed_t y)
+;
+; Attempt to move to a new position, crossing special lines.
+; It starts with P_CheckBox.
+;
+; input:
+;   dx:ax = thing
+;   cx:bx = x
+;   on the stack: y
+;
+; output:
+;   al
+;
+TM_Y			equ 6		; [bp+TM_Y]
+TM_THING		equ 4		; [bp-TM_THING]
+TM_X			equ 8
+TM_OLDX			equ 12
+TM_OLDY			equ 16
+
+	public P_TryMove_
+P_TryMove_ proc far
+	push bp
+	mov bp, sp
+	push dx
+	push ax
+	push cx
+	push bx
+	sub sp, TM_OLDY-TM_X
+	push si
+	push di
+	push es
+
+	mov _tmthing, ax
+	mov _tmthing+2, dx
+	mov si, ax
+	mov es, dx
+	mov ax, bx
+	mov dx, cx
+	mov bx, [bp+TM_Y]
+	mov cx, [bp+TM_Y+2]
+	call setbox
+
+	xor ax, ax
+	mov __g_ceilingline, ax
+	mov __g_ceilingline+2, ax
+	mov __g_numspechit, ax
+	inc _validcount
+	test byte ptr es:[si+MOBJ_FLAGS+1], MF_NOCLIP_HIGH
+	jz ptm_clip
+	mov _boxlines_count, -1	; the lines of this box aren't known
+	call trymove_heights
+	jmp ptm_move
+
+ptm_no:
+	xor ax, ax
+	jmp ptm_return
+
+	; Check things first, possibly picking things up.
+ptm_clip:
+	mov ax, offset PIT_CheckThing_
+	mov dx, seg PIT_CheckThing_
+	push cs
+	call near ptr P_BoxThingsIterator_
+	test al, al
+	jz ptm_no
+
+	call trymove_heights
+	mov ax, offset PIT_CheckLine_
+	mov dx, seg PIT_CheckLine_
+	push cs
+	call near ptr P_BoxLinesIterator_
+	test al, al
+	jz ptm_no
+
+	les si, [bp-TM_THING]
+	mov cx, es:[si+MOBJ_HEIGHT]
+	mov bx, es:[si+MOBJ_HEIGHT+2]
+
+	; does it fit?
+	mov ax, __g_tmceilingz
+	mov dx, __g_tmceilingz+2
+	sub ax, __g_tmfloorz
+	sbb dx, __g_tmfloorz+2
+	sub ax, cx
+	sbb dx, bx
+	jl ptm_no
+
+	; must it lower itself to fit?
+	mov ax, __g_tmceilingz
+	mov dx, __g_tmceilingz+2
+	sub ax, es:[si+MOBJ_Z]
+	sbb dx, es:[si+MOBJ_Z+2]
+	sub ax, cx
+	sbb dx, bx
+	jl ptm_no
+
+	; is it too big a step up?
+	mov ax, __g_tmfloorz
+	mov dx, __g_tmfloorz+2
+	mov cx, ax
+	mov bx, dx
+	sub ax, es:[si+MOBJ_Z]
+	sbb dx, es:[si+MOBJ_Z+2]
+	ifabove24 ptm_no2
+
+	; don't stand over a dropoff
+	test byte ptr es:[si+MOBJ_FLAGS+1], MF_DROPOFF_HIGH
+	jnz ptm_move
+	mov ax, cx
+	mov dx, bx
+	sub ax, __g_tmdropoffz
+	sbb dx, __g_tmdropoffz+2
+	ifabove24 ptm_no2
+	jmp short ptm_move
+
+ptm_no2:
+	jmp ptm_no
+
+	; The move is ok, so unlink from the old position and link into the new one
+ptm_move:
+	mov ax, [bp-TM_THING]
+	mov dx, [bp-TM_THING+2]
+	push cs
+	call near ptr P_UnsetThingPosition_
+
+	les si, [bp-TM_THING]
+	mov ax, __g_tmfloorz
+	mov es:[si+MOBJ_FLOORZ], ax
+	mov ax, __g_tmfloorz+2
+	mov es:[si+MOBJ_FLOORZ+2], ax
+	mov ax, __g_tmceilingz
+	mov es:[si+MOBJ_CEILINGZ], ax
+	mov ax, __g_tmceilingz+2
+	mov es:[si+MOBJ_CEILINGZ+2], ax
+	mov ax, __g_tmdropoffz
+	mov es:[si+MOBJ_DROPOFFZ], ax
+	mov ax, __g_tmdropoffz+2
+	mov es:[si+MOBJ_DROPOFFZ+2], ax
+
+	mov ax, [bp-TM_X]
+	xchg ax, es:[si+MOBJ_X]
+	mov [bp-TM_OLDX], ax
+	mov ax, [bp-TM_X+2]
+	xchg ax, es:[si+MOBJ_X+2]
+	mov [bp-TM_OLDX+2], ax
+	mov ax, [bp+TM_Y]
+	xchg ax, es:[si+MOBJ_Y]
+	mov [bp-TM_OLDY], ax
+	mov ax, [bp+TM_Y+2]
+	xchg ax, es:[si+MOBJ_Y+2]
+	mov [bp-TM_OLDY+2], ax
+
+	mov _boxisset, 1
+	mov ax, si
+	mov dx, es
+	push cs
+	call near ptr P_SetThingPosition_
+	mov _boxisset, 0
+
+	; if any special lines were hit, do the effect
+	les si, [bp-TM_THING]
+	test byte ptr es:[si+MOBJ_FLAGS+1], MF_NOCLIP_HIGH
+	jnz ptm_yes
+	dec __g_numspechit
+	js ptm_yes
+	inc __g_numspechit
+	push word ptr [bp-TM_OLDY+2]
+	push word ptr [bp-TM_OLDY]
+	mov cx, [bp-TM_OLDX+2]
+	mov bx, [bp-TM_OLDX]
+	mov ax, si
+	mov dx, es
+	call P_CrossSpecialLines_
+ptm_yes:
+	mov al, 1
+
+ptm_return:
+	pop es
+	pop di
+	pop si
+	mov sp, bp
+	pop bp
+	ret 4
+P_TryMove_ endp
+
+
+; P_SetHeights for P_TryMove
+trymove_heights proc near
+	mov ax, [bp-TM_X]
+	mov dx, [bp-TM_X+2]
+	mov bx, [bp+TM_Y]
+	mov cx, [bp+TM_Y+2]
+	push cs
+	call near ptr R_PointInSubsector_
+	mov es, dx
+	mov bx, ax
+	les bx, es:[bx]
+	mov ax, es:[bx+SECTOR_FLOOR]
+	mov __g_tmfloorz, ax
+	mov __g_tmdropoffz, ax
+	mov ax, es:[bx+SECTOR_FLOOR+2]
+	mov __g_tmfloorz+2, ax
+	mov __g_tmdropoffz+2, ax
+	mov ax, es:[bx+SECTOR_CEILING]
+	mov __g_tmceilingz, ax
+	mov ax, es:[bx+SECTOR_CEILING+2]
+	mov __g_tmceilingz+2, ax
+	ret
+trymove_heights endp
+
+
+; dx:cx += di:ax * direction
+movealong macro directions
+	local negative, done
+	cmp [bx+directions], bh
+	je done
+	jl negative
+	add cx, ax
+	adc dx, di
+	jmp short done
+negative:
+	sub cx, ax
+	sbb dx, di
+done:
+endm
+
+;
+; boolean P_Move(mobj_t __far* actor)
+;
+; Move in the current direction, returns false if the move is blocked.
+;
+; input:
+;   dx:ax = actor
+;
+; output:
+;   al
+;
+	public P_Move_
+P_Move_ proc far
+	push bx
+	push cx
+	push si
+	push di
+	push es
+	mov si, ax
+	mov es, dx
+	mov bl, es:[si+MOBJ_MOVEDIR]
+	xor bh, bh
+	cmp bl, DI_NODIR
+	je mov_blocked
+
+	; di:ax = speed, times 47000 / 65536 for a diagonal
+	mov al, es:[si+MOBJ_TYPE]
+	xor ah, ah
+	imul di, ax, MOBJINFO_SIZE
+	mov di, [di+_mobjinfo+MOBJINFO_SPEED]
+	xor ax, ax
+	test bl, 1
+	jz mov_straight
+	mov ax, 47000
+	mul di
+	mov di, dx
+mov_straight:
+
+	mov cx, es:[si+MOBJ_Y]
+	mov dx, es:[si+MOBJ_Y+2]
+	movealong move_y
+	push es
+	push dx
+	push cx
+	mov cx, es:[si+MOBJ_X]
+	mov dx, es:[si+MOBJ_X+2]
+	movealong move_x
+	mov bx, cx
+	mov cx, dx
+	mov ax, si
+	mov dx, es
+	push cs
+	call near ptr P_TryMove_
+	pop es
+	test al, al
+	jz mov_failed
+
+	; fall more slowly, under gravity
+	mov ax, es:[si+MOBJ_FLOORZ]
+	mov es:[si+MOBJ_Z], ax
+	mov ax, es:[si+MOBJ_FLOORZ+2]
+	mov es:[si+MOBJ_Z+2], ax
+	mov al, 1
+mov_return:
+	pop es
+	pop di
+	pop si
+	pop cx
+	pop bx
+	ret
+
+mov_failed:
+	; open any specials
+	cmp __g_numspechit, 0
+	je mov_blocked
+	mov ax, si
+	mov dx, es
+	call P_MoveBlocked_
+	jmp mov_return
+
+mov_blocked:
+	xor ax, ax
+	jmp mov_return
+P_Move_ endp
+
+
+; cx:ax = position of es:di - position of ds:si. dl = 0 or -1, the sign
+; changes cx
+behinddistance macro position
+	local positive
+	mov ax, es:[di+position]
+	mov cx, es:[di+position+2]
+	sub ax, [si+position]
+	sbb cx, [si+position+2]
+	mov dl, 0
+	jns positive
+	neg cx
+	neg ax
+	sbb cx, 0
+	dec dx
+positive:
+endm
+
+;
+; int16_t P_IsBehindOctant(const mobj_t __far* actor, const mobj_t __far* mo)
+;
+; Is mo behind the back of the actor? Usually it's enough to know in which
+; octant it is.
+;
+; input:
+;   dx:ax = actor
+;   cx:bx = mo
+;
+; output:
+;   ax = 0 (no), 1 (yes) or 2 (unknown)
+;
+	public P_IsBehindOctant_
+P_IsBehindOctant_ proc far
+	push si
+	push di
+	push es
+	mov ds, dx
+	mov si, ax
+	mov es, cx
+	mov di, bx
+
+	xor bx, bx				; index in octants
+	behinddistance MOBJ_Y
+	and dl, 16
+	mov bl, dl
+	push cx
+	push ax
+	behinddistance MOBJ_X
+	and dl, 8
+	or bl, dl
+	pop di					; |y|
+	pop dx
+	cmp cx, dx
+	jb ibo_steep
+	ja ibo_flat
+	cmp ax, di
+	jbe ibo_steep
+ibo_flat:
+	or bl, 4
+ibo_steep:
+	mov ax, ss:[bx+word ptr octants]
+	mov dx, ss:[bx+word ptr octants+2]
+	sub ax, [si+MOBJ_ANGLE]
+	sbb dx, [si+MOBJ_ANGLE+2]	; the angle is in dx:ax ... dx:ax + ANG45
+	push ss
+	pop ds
+
+	; dx:ax - ANG270 <= ANG90 + ANG45?
+	mov cx, dx
+	add cx, 4000h
+	cmp cx, 6000h
+	jb ibo_no
+	ja ibo_notfront
+	test ax, ax
+	jz ibo_no
+ibo_notfront:
+	; dx:ax - ANG90 - 1 < ANG90 + ANG45 - 1?
+	sub ax, 1
+	sbb dx, 4000h
+	cmp dx, 5fffh
+	jb ibo_yes
+	ja ibo_unknown
+	cmp ax, 0ffffh
+	jb ibo_yes
+ibo_unknown:
+	mov ax, 2
+	jmp short ibo_return
+ibo_yes:
+	mov ax, 1
+	jmp short ibo_return
+ibo_no:
+	xor ax, ax
+ibo_return:
+	pop es
+	pop di
+	pop si
+	ret
+P_IsBehindOctant_ endp
 
 PMINDA_TEXT ends
 	end

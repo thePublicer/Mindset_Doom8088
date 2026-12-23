@@ -73,6 +73,7 @@ static boolean P_ThingHeightClip(mobj_t __far* thing)
    * killough 11/98: Answer: see below (upset balance if hanging off ledge)
    */
 
+  P_WakeThing(thing);
   thing->floorz = _g_tmfloorz;
   thing->ceilingz = _g_tmceilingz;
   thing->dropoffz = _g_tmdropoffz;    /* killough 11/98: remember dropoffs */

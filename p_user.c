@@ -78,6 +78,7 @@ static void P_BobAndThrust(player_t *player, int16_t angle, int8_t move)
 {
 	fixed_t x = FixedMulAngle(move * ORIG_FRICTION_FACTOR,finecosine(angle));
 	fixed_t y = FixedMulAngle(move * ORIG_FRICTION_FACTOR,finesine(  angle));
+	P_WakeThing(player->mo);
 	player->mo->momx += x;
 	player->mo->momy += y;
 	player->momx     += x;

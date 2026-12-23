@@ -325,12 +325,7 @@ static boolean P_CrossBSPNode(int16_t bspnum)
 #if defined MACHINE_80186
 typedef char assertSectorSize[sizeof(sector_t) == 58 ? 1 : -1];	// p_minda.asm needs it
 
-// in p_minda.asm
-boolean P_IsSightRejected(mobj_t __far* t1, mobj_t __far* t2);
-
-// There's only one address for each thing
-#define thingaddress_t			const mobj_t __far*
-#define thingAddress(thing)		(thing)
+// P_CheckSight is in p_minda.asm
 #else
 #define thingaddress_t			uint32_t
 #define thingAddress(thing)		linearAddress(thing)
@@ -362,7 +357,6 @@ static boolean P_IsSightRejected(mobj_t __far* t1, mobj_t __far* t2)
 
   return (_g_rejectmatrix[pnum>>3] & (1 << (pnum&7))) != 0;
 }
-#endif
 
 
 //
@@ -430,3 +424,4 @@ boolean P_CheckSight(mobj_t __far* t1, mobj_t __far* t2)
   prevr = P_CrossBSPNode(numnodes-1);
   return prevr;
 }
+#endif

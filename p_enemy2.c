@@ -36,11 +36,58 @@
 
 
 //
+// P_MoveBlocked
+// P_Move has touched special lines, but it can't move. So try to use them.
+//
+
+#if !defined MACHINE_80186	// else p_minda.asm needs it
+static
+#endif
+boolean P_MoveBlocked(mobj_t __far* actor)
+{
+  actor->movedir = DI_NODIR;
+
+  /* if the special is not a door that can be opened, return false
+   *
+   * killough 8/9/98: this is what caused monsters to get stuck in
+   * doortracks, because it thought that the monster freed itself
+   * by opening a door, even if it was moving towards the doortrack,
+   * and not the door itself.
+   *
+   * killough 9/9/98: If a line blocking the monster is activated,
+   * return true 90% of the time. If a line blocking the monster is
+   * not activated, but some other line is, return false 90% of the
+   * time. A bit of randomness is needed to ensure it's free from
+   * lockups, but for most cases, it returns the correct result.
+   *
+   * Do NOT simply return false 1/4th of the time (causes monsters to
+   * back out when they shouldn't, and creates secondary stickiness).
+   */
+
+  boolean good = false;
+  for ( ; _g_numspechit--; )
+    if (P_UseSpecialLine(actor, _g_spechit[_g_numspechit]))
+      good = true;
+
+  /* cph - compatibility maze here
+   * Boom v2.01 and orig. Doom return "good"
+   * Boom v2.02 and LxDoom return good && (P_Random(pr_trywalk)&3)
+   * MBF plays even more games
+   */
+  return good;
+}
+
+
+//
 // P_Move
 // Move in the current direction,
 // returns false if the move is blocked.
 //
 
+#if defined MACHINE_80186
+// in p_minda.asm
+boolean P_Move(mobj_t __far* actor);
+#else
 static const fixed_t xspeed[8] = {FRACUNIT,47000,0,-47000,-FRACUNIT,-47000,0,47000};
 static const fixed_t yspeed[8] = {0,47000,FRACUNIT,47000,0,-47000,-FRACUNIT,-47000};
 
@@ -66,36 +113,7 @@ static boolean P_Move(mobj_t __far* actor)
       if (!_g_numspechit)
         return false;
 
-      actor->movedir = DI_NODIR;
-
-      /* if the special is not a door that can be opened, return false
-       *
-       * killough 8/9/98: this is what caused monsters to get stuck in
-       * doortracks, because it thought that the monster freed itself
-       * by opening a door, even if it was moving towards the doortrack,
-       * and not the door itself.
-       *
-       * killough 9/9/98: If a line blocking the monster is activated,
-       * return true 90% of the time. If a line blocking the monster is
-       * not activated, but some other line is, return false 90% of the
-       * time. A bit of randomness is needed to ensure it's free from
-       * lockups, but for most cases, it returns the correct result.
-       *
-       * Do NOT simply return false 1/4th of the time (causes monsters to
-       * back out when they shouldn't, and creates secondary stickiness).
-       */
-
-      boolean good = false;
-      for ( ; _g_numspechit--; )
-        if (P_UseSpecialLine(actor, _g_spechit[_g_numspechit]))
-          good = true;
-
-      /* cph - compatibility maze here
-       * Boom v2.01 and orig. Doom return "good"
-       * Boom v2.02 and LxDoom return good && (P_Random(pr_trywalk)&3)
-       * MBF plays even more games
-       */
-      return good;
+      return P_MoveBlocked(actor);
     }
 
   /* fall more slowly, under gravity */
@@ -103,6 +121,7 @@ static boolean P_Move(mobj_t __far* actor)
 
   return true;
 }
+#endif
 
 
 //
@@ -132,6 +151,33 @@ boolean P_TryWalk(mobj_t __far* actor)
 // killough 9/9/98: whether a target is visible to a monster
 //
 
+#if defined MACHINE_80186
+// in p_minda.asm: 0 (no), 1 (yes), or 2 if it needs R_PointToAngle3
+int16_t P_IsBehindOctant(const mobj_t __far* actor, const mobj_t __far* mo);
+
+static boolean P_IsVisible(mobj_t __far* actor, mobj_t __far* mo, boolean allaround)
+{
+    if (!allaround)
+    {
+        int16_t behind = P_IsBehindOctant(actor, mo);
+        if (behind)
+        {
+            fixed_t dx = mo->x - actor->x;
+            fixed_t dy = mo->y - actor->y;
+
+            if (behind == 2)
+            {
+                angle_t an = R_PointToAngle3(dx, dy) - actor->angle;
+                behind = ANG90 < an && an < ANG270;
+            }
+
+            if (behind && P_AproxDistance(dx, dy) > MELEERANGE)
+                return false;
+        }
+    }
+    return P_CheckSight(actor, mo);
+}
+#else
 static boolean P_IsBehind(fixed_t x, fixed_t y, angle_t angle)
 {
     // R_PointToAngle3 returns an angle in one of the octants. Usually that's
@@ -171,6 +217,7 @@ static boolean P_IsVisible(mobj_t __far* actor, mobj_t __far* mo, boolean allaro
     }
     return P_CheckSight(actor, mo);
 }
+#endif
 
 
 //
