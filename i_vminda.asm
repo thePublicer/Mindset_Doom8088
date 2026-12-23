@@ -330,8 +330,13 @@ _DATA segment word public 'DATA'
 ifndef TANDY2000
 	extrn _fullcolormap:byte
 
+	; i_vmind.c
+	extrn __s_screen:dword
+
 	; a_msfx.c
 	extrn _msfx_playing:byte
+	extrn _msfx_registers:byte
+	extrn _msfx_voices:byte
 else
 	; a_pcfx.c
 	extrn _PCFX_Sound:word
@@ -449,8 +454,6 @@ _DATA ends
 	extrn R_RenderMaskedSegRange_:far
 ifdef TANDY2000
 	extrn PCFX_Service_:far
-else
-	extrn MSFX_Service_:far
 endif
 
 IVMINDA_TEXT segment word public 'CODE'
@@ -4047,51 +4050,107 @@ post_end:
 V_DrawPost2_ endp
 
 else
-; void V_DrawPost2(uint8_t __far* dest, const byte __far* source, uint16_t masks, uint16_t count, uint16_t oddrow)
-; Draws one post of a patch without scaling. The pixels are pairs of colors.
+; void V_DrawPatchNotScaled(int16_t x, int16_t y, const patch_t __far* patch)
+; Draws a patch without scaling. The pixels are pairs of colors.
 ;
 ; input:
-;   es:di = dest
-;   dx:si = source
-;   bl = mask of the pixel to draw, bh = mask of the pixel to keep
-;   cx = count, at least 1
-;   ax = 1 if the first row is an odd row, 0 if not
+;   ax = x
+;   dx = y
+;   cx:bx = patch
 
-	public V_DrawPost2_
-V_DrawPost2_ proc far
+dpns_y			equ [bp-2]
+dpns_dest		equ [bp-4]	; offset of the column in row 0
+dpns_width		equ [bp-6]	; columns to do
+dpns_patch		equ [bp-8]	; offset of the patch
+
+	public V_DrawPatchNotScaled_
+V_DrawPatchNotScaled_ proc far
+	push si
+	push di
 	push ds
-	mov ds, dx
+	enter 8, 0
+	mov ds, cx
+	mov es, ss:_screenSegment
 	cld
+
+	sub dx, [bx+PATCH_TOPOFFSET]
+	mov dpns_y, dx
+	sub ax, [bx+PATCH_LEFTOFFSET]
+	mov dx, 00ff0h				; dl = mask of the pixel to draw, dh = to keep
+	sar ax, 1
+	jnc dpns_even
+	xchg dl, dh
+dpns_even:
+	add ax, word ptr ss:__s_screen
+	mov dpns_dest, ax
+	mov ax, [bx+PATCH_IMAGEWIDTH]
+	or ax, ax
+	jle dpns_end
+	mov dpns_width, ax
+	mov dpns_patch, bx
+
+dpns_column:
+	mov si, [bx+PATCH_COLUMNOFS]
+	add bx, 4
+	add si, dpns_patch
+	jmp short dpns_post
+
+dpns_row_even:
+	lodsb
+	and al, dl
+	mov ah, es:[di]
+	and ah, dh
+	or  al, ah
+	stosb
+	add di, SCREENPITCH - 1
+	dec cx
+	jz dpns_post_end
+dpns_row_odd:
+	lodsb
+	ror al, 4					; swap the colors
+	and al, dl
+	mov ah, es:[di]
+	and ah, dh
+	or  al, ah
+	stosb
+	add di, SCREENPITCH - 1
+	dec cx
+	jnz dpns_row_even
+
+dpns_post_end:
+	inc si
+dpns_post:
+	lodsw						; al = topdelta, ah = length
+	cmp al, 0ffh
+	je dpns_next
+	inc si
+	mov cl, ah
+	xor ch, ch
+	jcxz dpns_post_end
+	xor ah, ah
+	add ax, dpns_y
+	imul di, ax, SCREENPITCH
+	add di, dpns_dest
 	shr ax, 1
-	jc post_odd
+	jnc dpns_row_even
+	jmp dpns_row_odd
 
-post_even:
-	lodsb
-	and al, bl
-	mov ah, es:[di]
-	and ah, bh
-	or  al, ah
-	stosb
-	add di, SCREENPITCH - 1
-	dec cx
-	jz post_end
+dpns_next:
+	xchg dl, dh
+	cmp dl, 0f0h
+	jne dpns_same_byte
+	inc word ptr dpns_dest
+dpns_same_byte:
+	dec word ptr dpns_width
+	jnz dpns_column
 
-post_odd:
-	lodsb
-	ror al, 4				; swap the colors
-	and al, bl
-	mov ah, es:[di]
-	and ah, bh
-	or  al, ah
-	stosb
-	add di, SCREENPITCH - 1
-	dec cx
-	jnz post_even
-
-post_end:
+dpns_end:
+	leave
 	pop ds
+	pop di
+	pop si
 	ret
-V_DrawPost2_ endp
+V_DrawPatchNotScaled_ endp
 endif
 
 
@@ -4819,6 +4878,136 @@ melt_end:
 	pop bx
 	ret
 I_MeltColumn_ endp
+endif
+
+
+ifndef TANDY2000
+; void MSFX_Service(void)
+; Plays the sound effects: gives the sound coprocessor the next sample of each
+; voice. This writes the same as SET SOUND REGISTERS of the BIOS, but that goes
+; through all the registers to find the ones that have to change.
+; Called from an interrupt that has saved all registers, with ds = DGROUP.
+
+CSP_DATA		equ 082a0h
+CSP_COMMAND		equ 082a2h	; write: number of a register, read: status
+CSP_BUSY		equ 2
+CSP_VOLUME		equ 1ch		; number of the volume register of voice 0
+
+; A frequency count is the pitch in Hz * 8.0282,
+; a PC speaker sample is 1193182 / the pitch in Hz
+SAMPLE_TO_FREQUENCY equ 9579100
+MIN_SAMPLE		equ (SAMPLE_TO_FREQUENCY / 07fffh + 1)
+
+; voice_t
+VOICE_SOUND		equ 0
+VOICE_LENGTHLEFT equ 4
+VOICE_LASTSAMPLE equ 6
+VOICE_VOLUME	equ 8
+SIZEOF_VOICE	equ 9
+MSFX_VOICES		equ 3
+
+; cspregisters_t
+CSP_FREQUENCIES	equ 2
+CSP_VOLUMES		equ 10
+
+; Waits until the coprocessor has read the previous byte, but not forever.
+; dx = CSP_COMMAND, changes al and cx
+cspwait macro
+	local wait_loop
+	mov cx, 0ffffh
+wait_loop:
+	in al, dx
+	test al, CSP_BUSY
+	loopnz wait_loop
+endm
+
+; bh = number of the register, bl = value, changes al, cx and dx
+cspwrite proc near
+	mov dx, CSP_COMMAND
+	cspwait
+	mov al, bh
+	out dx, al
+	cspwait
+	mov al, bl
+	mov dx, CSP_DATA
+	out dx, al
+	ret
+cspwrite endp
+
+; numbers of the frequency registers of the voices, low and high byte
+cspfrequencies	db 00h, 01h, 02h, 03h, 20h, 22h
+
+	public MSFX_Service_
+MSFX_Service_ proc far
+	mov si, offset DGROUP:_msfx_voices
+	xor di, di					; di = voice
+	xor bp, bp					; bp = is there a voice with a sound?
+msfx_voice:
+	xor ax, ax					; ax = sample
+	les bx, [si+VOICE_SOUND]
+	mov cx, es
+	jcxz msfx_sample			; no sound
+	inc bp
+	cmp [si+VOICE_LENGTHLEFT], ax
+	je msfx_end
+	dec word ptr [si+VOICE_LENGTHLEFT]
+	mov ax, es:[bx]
+	add word ptr [si+VOICE_SOUND], 2
+msfx_sample:
+	cmp ax, [si+VOICE_LASTSAMPLE]
+	je msfx_next
+	mov [si+VOICE_LASTSAMPLE], ax
+	xor bl, bl					; bl = volume
+	or ax, ax
+	jz msfx_volume
+
+	mov bx, ax
+	cmp bx, MIN_SAMPLE
+	jae msfx_divide
+	mov bx, MIN_SAMPLE
+msfx_divide:
+	mov dx, SAMPLE_TO_FREQUENCY shr 16
+	mov ax, SAMPLE_TO_FREQUENCY and 0ffffh
+	div bx
+	shl di, 1
+	mov word ptr _msfx_registers[di+CSP_FREQUENCIES], ax
+	mov bl, al
+	mov bh, cs:cspfrequencies[di]
+	push ax
+	call cspwrite
+	pop ax
+	mov bl, ah
+	mov bh, cs:cspfrequencies[di+1]
+	call cspwrite
+	shr di, 1
+	mov bl, [si+VOICE_VOLUME]
+
+msfx_volume:
+	cmp bl, _msfx_registers[di+CSP_VOLUMES]
+	je msfx_next
+	mov _msfx_registers[di+CSP_VOLUMES], bl
+	mov ax, di
+	mov bh, al
+	add bh, CSP_VOLUME
+	call cspwrite
+
+msfx_next:
+	add si, SIZEOF_VOICE
+	inc di
+	cmp di, MSFX_VOICES
+	jb msfx_voice
+
+	or bp, bp
+	jnz msfx_done
+	mov _msfx_playing, 0
+msfx_done:
+	ret
+
+msfx_end:
+	mov word ptr [si+VOICE_SOUND], ax
+	mov word ptr [si+VOICE_SOUND+2], ax
+	jmp msfx_sample
+MSFX_Service_ endp
 endif
 
 

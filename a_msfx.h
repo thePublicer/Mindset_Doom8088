@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 void	MSFX_Play(int16_t lumpnum, int16_t voice, int16_t volume);
 void	MSFX_Init(void);
+void	MSFX_Service(void);
 void	MSFX_Shutdown(void);
 
 #endif

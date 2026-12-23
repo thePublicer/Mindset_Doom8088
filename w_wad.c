@@ -46,6 +46,7 @@
 
 #if defined MACHINE_80186
 #include <dos.h>
+#include <fcntl.h>
 #include <io.h>
 #endif
 
@@ -160,13 +161,60 @@ static boolean W_LoadWADIntoXMS(void)
 
 
 #if defined MACHINE_80186
+// DOS remembers for every open file which cluster it used last. To go back in a
+// file, it has to follow the chain of clusters again from the start of the file.
+// That takes longer than reading a lump. So the WAD is opened a few times, to
+// have different places to start from.
+#define MAX_WAD_HANDLES 12
+
+typedef struct
+{
+	int      handle;
+	uint16_t lastused;
+	uint32_t position;
+} wadhandle_t;
+
+static wadhandle_t wadhandles[MAX_WAD_HANDLES];
+static int16_t numwadhandles;
+
+static void W_OpenWADHandles(void)
+{
+	wadhandles[0].handle = fileno(fileWAD);
+	numwadhandles = 1;
+
+	while (numwadhandles < MAX_WAD_HANDLES && _dos_open(WAD_FILE, O_RDONLY, &wadhandles[numwadhandles].handle) == 0)
+		numwadhandles++;
+}
+
+
 // Let DOS read everything at once, directly to where it has to go
 static void W_ReadDataFromFile(void __far* dest, uint32_t src, uint16_t length)
 {
+	static uint16_t now;
+
+	// Use the one that's closest before src, or else the one that hasn't been
+	// used for the longest time.
+	wadhandle_t* closest = NULL;
+	wadhandle_t* oldest  = wadhandles;
+	now++;
+	for (int16_t i = 0; i < numwadhandles; i++)
+	{
+		wadhandle_t* h = &wadhandles[i];
+		if (h->position <= src && (closest == NULL || h->position > closest->position))
+			closest = h;
+		if ((uint16_t)(now - h->lastused) > (uint16_t)(now - oldest->lastused))
+			oldest = h;
+	}
+	if (closest == NULL)
+		closest = oldest;
+
+	closest->position = src + length;
+	closest->lastused = now;
+
 	unsigned bytesread;
 
-	lseek(fileno(fileWAD), src, SEEK_SET);
-	if (_dos_read(fileno(fileWAD), dest, length, &bytesread) != 0 || bytesread != length)
+	lseek(closest->handle, src, SEEK_SET);
+	if (_dos_read(closest->handle, dest, length, &bytesread) != 0 || bytesread != length)
 		I_Error("Can't read " WAD_FILE ".");
 }
 #else
@@ -201,6 +249,10 @@ void W_Init(void)
 
 	boolean xms = W_LoadWADIntoXMS();
 	readfunc = xms ? Z_MoveExtendedMemoryToConventionalMemory : W_ReadDataFromFile;
+#if defined MACHINE_80186
+	if (!xms)
+		W_OpenWADHandles();
+#endif
 
 	wadinfo_t header;
 	readfunc(&header, 0, sizeof(header));

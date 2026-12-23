@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 **********************************************************************/
 
 #include <dos.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -47,7 +48,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define MAX_LENGTH      146
 
 
-// The sound coprocessor is set through the BIOS
+// The BIOS sets up the sound coprocessor
 #define SYSTEMINT			0xee
 #define SET_SOUND_MODE		0x24
 #define SET_SOUND_REGISTERS	0x25
@@ -69,19 +70,11 @@ typedef struct
 } cspregisters_t;
 
 #define UPDATE_ALL				0xffff
-#define UPDATE_FREQUENCY(voice)	(1 << (2 + (voice)))
-#define UPDATE_VOLUME(voice)	(1 << (6 + (voice)))
 
 // Only use the sine's zeros and peaks, that's close to a square wave
 #define SQUARE_WAVE				0xc0
 
-// A frequency count is the pitch in Hz * 8.0282,
-// a PC speaker sample is 1193182 / the pitch in Hz
-#define SAMPLE_TO_FREQUENCY		9579100L
-#define MAX_FREQUENCY			0x7fff
-#define MIN_SAMPLE				((uint16_t)(SAMPLE_TO_FREQUENCY / MAX_FREQUENCY) + 1)
-
-
+// also used by i_vminda.asm
 typedef struct
 {
 	const uint16_t __far* volatile sound;
@@ -91,25 +84,14 @@ typedef struct
 } voice_t;
 
 static uint16_t	__far data[MSFX_VOICES][MAX_LENGTH];
-static voice_t	voices[MSFX_VOICES];
+voice_t	msfx_voices[MSFX_VOICES];
 volatile boolean	msfx_playing;	// is there something to do for MSFX_Service()?
 
-static cspregisters_t registers;
+cspregisters_t msfx_registers;
 
 static boolean	MSFX_Installed = false;
 
 
-// 32 bit / 16 bit with a 16 bit result
-uint16_t DIV3216(uint32_t a, uint16_t b);
-#pragma aux DIV3216 =	\
-	"div bx"			\
-	parm [dx ax] [bx]	\
-	value [ax]			\
-	modify exact [ax dx]
-
-
-// These are called from an interrupt, where SS isn't always DGROUP. So there's
-// no int86x() here, as that needs near pointers to variables on the stack.
 void BIOS_SetSoundMode(uint16_t command, uint16_t mode);
 #pragma aux BIOS_SetSoundMode =	\
 	"int 0xee"					\
@@ -131,65 +113,12 @@ static void MSFX_SetMode(uint8_t mode)
 
 static void MSFX_SetRegisters(uint16_t update)
 {
-	BIOS_SetSoundRegisters((SET_SOUND_REGISTERS << 8) | ONBOARD_CSP, update, 0, &registers);
+	BIOS_SetSoundRegisters((SET_SOUND_REGISTERS << 8) | ONBOARD_CSP, update, 0, &msfx_registers);
 }
 
 
-/*---------------------------------------------------------------------
-   Function: MSFX_Service
-
-   Task Manager routine to perform the playback of the sound effects.
-   TS_ServiceSchedule() in i_vminda.asm only calls it if there are any.
----------------------------------------------------------------------*/
-
-void MSFX_Service(void)
-{
-	uint16_t update = 0;
-	boolean busy = false;
-
-	for (uint8_t i = 0; i < MSFX_VOICES; i++)
-	{
-		voice_t* voice = &voices[i];
-
-		uint16_t value = 0;
-		if (voice->sound)
-		{
-			if (voice->lengthLeft == 0)
-				voice->sound = NULL;
-			else
-			{
-				value = *voice->sound++;
-				voice->lengthLeft--;
-			}
-			busy = true;
-		}
-
-		if (value != voice->lastSample)
-		{
-			voice->lastSample = value;
-
-			if (value)
-			{
-				if (value < MIN_SAMPLE)
-					value = MIN_SAMPLE;
-				registers.frequency[i] = DIV3216(SAMPLE_TO_FREQUENCY, value);
-				update |= UPDATE_FREQUENCY(i);
-			}
-
-			uint8_t volume = value ? voice->volume : 0;
-			if (volume != registers.volume[i])
-			{
-				registers.volume[i] = volume;
-				update |= UPDATE_VOLUME(i);
-			}
-		}
-	}
-
-	msfx_playing = busy;
-
-	if (update)
-		MSFX_SetRegisters(update);
-}
+// MSFX_Service() is in i_vminda.asm. It performs the playback of the sound
+// effects. TS_ServiceSchedule() only calls it if there are any.
 
 
 /*---------------------------------------------------------------------
@@ -206,7 +135,7 @@ typedef struct {
 
 void MSFX_Play(int16_t lumpnum, int16_t voicenum, int16_t volume)
 {
-	voice_t* voice = &voices[voicenum];
+	voice_t* voice = &msfx_voices[voicenum];
 
 	// The service routine silences it
 	_disable();
@@ -251,8 +180,8 @@ void MSFX_Init(void)
 
 	MSFX_SetMode(MODE_SOUND_EFFECTS);
 
-	registers.sinemask[0] = SQUARE_WAVE;
-	registers.sinemask[1] = SQUARE_WAVE;
+	msfx_registers.sinemask[0] = SQUARE_WAVE;
+	msfx_registers.sinemask[1] = SQUARE_WAVE;
 	MSFX_SetRegisters(UPDATE_ALL);
 
 	TS_ScheduleTask(&MSFX_Service, SND_TICRATE, MSFX_PRIORITY);
@@ -274,12 +203,17 @@ void MSFX_Shutdown(void)
 		TS_Terminate(MSFX_PRIORITY);
 		msfx_playing = false;
 
-		memset(&registers, 0, sizeof(registers));
-		registers.sinemask[0] = 0xff;
-		registers.sinemask[1] = 0xff;
+		memset(&msfx_registers, 0, sizeof(msfx_registers));
+		msfx_registers.sinemask[0] = 0xff;
+		msfx_registers.sinemask[1] = 0xff;
 		MSFX_SetRegisters(UPDATE_ALL);
 		MSFX_SetMode(MODE_MUSIC);
 
 		MSFX_Installed = false;
 	}
 }
+
+
+// i_vminda.asm uses these offsets
+typedef char assertVoice[offsetof(voice_t, lengthLeft) == 4 && offsetof(voice_t, volume) == 8 && sizeof(voice_t) == 9 ? 1 : -1];
+typedef char assertRegisters[offsetof(cspregisters_t, frequency) == 2 && offsetof(cspregisters_t, volume) == 10 ? 1 : -1];

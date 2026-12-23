@@ -113,11 +113,6 @@ extern void I_StartGCP(uint16_t segment);
 	"out dx, ax"					\
 	parm [ax] modify [es dx];
 
-void V_DrawPost2(uint8_t __far* dest, const byte __far* source, uint16_t masks, uint16_t count, uint16_t oddrow);
-#pragma aux V_DrawPost2					\
-	parm [es di] [dx si] [bx] [cx] [ax]	\
-	modify [ax cx si di]
-
 void V_DrawOverlay(uint16_t dest, uint16_t bits, uint16_t words);
 #pragma aux V_DrawOverlay	\
 	parm [di] [si] [ax]		\
@@ -131,7 +126,7 @@ void V_DrawOverlay(uint16_t dest, uint16_t bits, uint16_t words);
 #define MESSAGESIZE		(MESSAGEROWS * SCREENPITCH)
 #define BACKBUFFERSIZE	(MESSAGEOFFSET + 2 * MESSAGESIZE)
 
-static uint8_t __far* _s_screen;
+uint8_t __far* _s_screen;	// also used by i_vminda.asm
 
 
 #define NUMPALETTES	14
@@ -540,31 +535,7 @@ static void V_DrawPost(int16_t x, int16_t y, const byte __far* source, uint16_t 
 }
 
 
-void V_DrawPatchNotScaled(int16_t x, int16_t y, const patch_t __far* patch)
-{
-	y -= patch->topoffset;
-	x -= patch->leftoffset;
-
-	int16_t width = patch->width;
-
-	for (int16_t col = 0; col < width; col++, x++)
-	{
-		const column_t __far* column = (const column_t __far*)((const byte __far*)patch + (uint16_t)patch->columnofs[col]);
-
-		// step through the posts in a column
-		while (column->topdelta != 0xff)
-		{
-			const uint8_t length = column->length;
-			if (length)
-			{
-				int16_t dy = y + column->topdelta;
-				V_DrawPost2(&_s_screen[dy * SCREENPITCH + (x >> 1)], (const byte __far*)column + 3, (x & 1) ? 0xf00f : 0x0ff0, length, dy & 1);
-			}
-
-			column = (const column_t __far*)((const byte __far*)column + length + 4);
-		}
-	}
-}
+// V_DrawPatchNotScaled is in i_vminda.asm
 
 
 void V_DrawPatchScaled(int16_t x, int16_t y, const patch_t __far* patch)
