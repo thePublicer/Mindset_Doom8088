@@ -66,6 +66,30 @@ fixed_t tmx, tmy;
 // line or object intersection checking
 
 fixed_t   _g_tmbbox[4];  // bounding box for line intersection checks
+
+#if defined MACHINE_80186
+// in p_minda.asm
+void P_SetBox(fixed_t x, fixed_t y);
+#else
+//
+// P_SetBox
+// Sets tmx and tmy, and _g_tmbbox to the box around tmthing if it's there.
+//
+
+static void P_SetBox(fixed_t x, fixed_t y)
+{
+  tmx = x;
+  tmy = y;
+
+  _g_tmbbox[BOXTOP]    = y + tmthing->radius;
+  _g_tmbbox[BOXBOTTOM] = y - tmthing->radius;
+  _g_tmbbox[BOXRIGHT]  = x + tmthing->radius;
+  _g_tmbbox[BOXLEFT]   = x - tmthing->radius;
+}
+#endif
+
+// P_TryMove has already set the box for P_CreateSecNodeList
+static boolean boxisset = false;
 fixed_t   _g_tmfloorz;   // floor you'd hit if free to fall
 fixed_t   _g_tmceilingz; // ceiling of sector you're in
 fixed_t   _g_tmdropoffz; // dropoff on other side of line you're crossing
@@ -85,7 +109,10 @@ line_t __far* _g_spechit[4];
 int16_t _g_numspechit;
 
 // Temporary holder for thing_sectorlist threads
-static msecnode_t __far* _s_sector_list;
+#if !defined MACHINE_80186	// else p_minda.asm needs it
+static
+#endif
+msecnode_t __far* _s_sector_list;
 
 
 mobj_t __far*   _g_linetarget; // who got hit (or NULL)
@@ -478,48 +505,59 @@ static boolean P_BoxThingsIterator(boolean func(mobj_t __far*))
 //  numspeciallines
 //
 
-boolean P_CheckPosition(mobj_t __far* thing, fixed_t x, fixed_t y)
+static void P_SetHeights(fixed_t x, fixed_t y)
   {
-  subsector_t __far*  newsubsec;
-
-  tmthing = thing;
-
-  tmx = x;
-  tmy = y;
-
-  _g_tmbbox[BOXTOP] = y + tmthing->radius;
-  _g_tmbbox[BOXBOTTOM] = y - tmthing->radius;
-  _g_tmbbox[BOXRIGHT] = x + tmthing->radius;
-  _g_tmbbox[BOXLEFT] = x - tmthing->radius;
-
-  newsubsec = R_PointInSubsector (x,y);
-  _g_ceilingline = NULL;
-
-
   // The base floor / ceiling is from the subsector
   // that contains the point.
   // Any contacted lines the step closer together
   // will adjust them.
 
-  _g_tmfloorz = _g_tmdropoffz = newsubsec->sector->floorheight;
-  _g_tmceilingz = newsubsec->sector->ceilingheight;
+  const sector_t __far* sector = R_PointInSubsector (x,y)->sector;
+
+  _g_tmfloorz = _g_tmdropoffz = sector->floorheight;
+  _g_tmceilingz = sector->ceilingheight;
+  }
+
+
+// _g_tmfloorz, _g_tmceilingz and _g_tmdropoffz aren't set
+// if it returns CHECK_THING, because finding the subsector is slow.
+
+enum { CHECK_THING, CHECK_LINE, CHECK_OK };
+
+static int16_t P_CheckBox(mobj_t __far* thing, fixed_t x, fixed_t y)
+  {
+  tmthing = thing;
+  P_SetBox(x, y);
+
+  _g_ceilingline = NULL;
   validcount++;
   _g_numspechit = 0;
 
-  if ( tmthing->flags & MF_NOCLIP )
-    return true;
+  if ( thing->flags & MF_NOCLIP )
+    {
+    P_SetHeights(x, y);
+    return CHECK_OK;
+    }
 
   // Check things first, possibly picking things up.
 
   if (!P_BoxThingsIterator(PIT_CheckThing))
-    return false;
+    return CHECK_THING;
 
   // check lines
 
-  if (!P_BoxLinesIterator(PIT_CheckLine))
-    return false; // doesn't fit
+  P_SetHeights(x, y);
+  return P_BoxLinesIterator(PIT_CheckLine) ? CHECK_OK : CHECK_LINE;
+  }
 
-  return true;
+
+boolean P_CheckPosition(mobj_t __far* thing, fixed_t x, fixed_t y)
+  {
+  int16_t result = P_CheckBox(thing, x, y);
+
+  if (result == CHECK_THING)
+    P_SetHeights(x, y);
+  return result == CHECK_OK;
   }
 
 
@@ -676,7 +714,7 @@ boolean P_TryMove(mobj_t __far* thing, fixed_t x, fixed_t y)
     fixed_t oldx;
     fixed_t oldy;
 
-    if (!P_CheckPosition (thing, x, y))
+    if (P_CheckBox (thing, x, y) != CHECK_OK)
         return false;   // solid wall or thing
 
     if ( !(thing->flags & MF_NOCLIP) )
@@ -708,7 +746,9 @@ boolean P_TryMove(mobj_t __far* thing, fixed_t x, fixed_t y)
     thing->x = x;
     thing->y = y;
 
+    boxisset = true;
     P_SetThingPosition (thing);
+    boxisset = false;
 
     // if any special lines were hit, do the effect
 
@@ -1396,13 +1436,8 @@ void P_CreateSecNodeList(mobj_t __far* thing)
 
   tmthing = thing;
 
-  tmx = thing->x;
-  tmy = thing->y;
-
-  _g_tmbbox[BOXTOP]    = thing->y + tmthing->radius;
-  _g_tmbbox[BOXBOTTOM] = thing->y - tmthing->radius;
-  _g_tmbbox[BOXRIGHT]  = thing->x + tmthing->radius;
-  _g_tmbbox[BOXLEFT]   = thing->x - tmthing->radius;
+  if (!boxisset)
+    P_SetBox(thing->x, thing->y);
 
   validcount++; // used to make sure we only process a line once
 

@@ -60,6 +60,42 @@ typedef int32_t fixed_t;
 
 
 /*
+ * v >> 8 and v >> 12, without the loop that Watcom makes of it
+ */
+
+#if defined __WATCOMC__ && defined _M_I86
+fixed_t FixedShr8(fixed_t v);
+#pragma aux FixedShr8 =	\
+	"mov al, ah"		\
+	"mov ah, dl"		\
+	"mov dl, dh"		\
+	"shl dh, 1"			\
+	"sbb dh, dh"		\
+	parm [dx ax]		\
+	value [dx ax]		\
+	modify exact [ax dx]
+#else
+#define FixedShr8(v)	((fixed_t)(v) >> 8)
+#endif
+
+#if defined MACHINE_80186
+fixed_t FixedShr12(fixed_t v);
+#pragma aux FixedShr12 =	\
+	".186"				\
+	"shr ax, 12"		\
+	"mov cx, dx"		\
+	"shl cx, 4"			\
+	"or ax, cx"			\
+	"sar dx, 12"		\
+	parm [dx ax]		\
+	value [dx ax]		\
+	modify exact [ax cx dx]
+#else
+#define FixedShr12(v)	((fixed_t)(v) >> 12)
+#endif
+
+
+/*
  * Fixed Point Multiplication
  */
 

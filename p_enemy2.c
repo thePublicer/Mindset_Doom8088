@@ -132,13 +132,41 @@ boolean P_TryWalk(mobj_t __far* actor)
 // killough 9/9/98: whether a target is visible to a monster
 //
 
+static boolean P_IsBehind(fixed_t x, fixed_t y, angle_t angle)
+{
+    // R_PointToAngle3 returns an angle in one of the octants. Usually that's
+    // enough to know the answer.
+    angle_t an;
+    if (x >= 0)
+        if (y >= 0)
+            an = x > y ? 0 : ANG45-1;
+        else
+            an = x > -y ? ANG270+ANG45 : ANG270;
+    else
+        if (y >= 0)
+            an = -x > y ? ANG90+ANG45-1 : ANG90;
+        else
+            an = x < y ? ANG180 : ANG180+ANG45-1;
+
+    an -= angle;                        // it's in an ... an + ANG45
+    if (an - ANG270 <= ANG90 + ANG45)
+        return false;
+    if (an - ANG90 - 1 < ANG90 + ANG45 - 1)
+        return true;
+
+    an = R_PointToAngle3(x, y) - angle;
+    return ANG90 < an && an < ANG270;
+}
+
+
 static boolean P_IsVisible(mobj_t __far* actor, mobj_t __far* mo, boolean allaround)
 {
     if (!allaround)
     {
-        angle_t an = R_PointToAngle2(actor->x, actor->y, mo->x, mo->y) - actor->angle;
+        fixed_t dx = mo->x - actor->x;
+        fixed_t dy = mo->y - actor->y;
 
-        if (ANG90 < an && an < ANG270 && P_AproxDistance(mo->x-actor->x, mo->y-actor->y) > MELEERANGE)
+        if (P_IsBehind(dx, dy, actor->angle) && P_AproxDistance(dx, dy) > MELEERANGE)
             return false;
     }
     return P_CheckSight(actor, mo);

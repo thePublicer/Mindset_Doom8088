@@ -80,6 +80,7 @@ fixed_t CONSTFUNC P_AproxDistance(fixed_t dx, fixed_t dy)
 //
 // killough 5/3/98: reformatted, cleaned up
 
+#if !defined MACHINE_80186	// else it's in p_minda.asm
 int16_t PUREFUNC P_PointOnLineSide(fixed_t x, fixed_t y, const line_t __far* line)
 {
   return
@@ -88,6 +89,7 @@ int16_t PUREFUNC P_PointOnLineSide(fixed_t x, fixed_t y, const line_t __far* lin
     //FixedMul(y-((fixed_t)line->v1.y<<FRACBITS), line->dx>>FRACBITS) >= FixedMul(line->dy>>FRACBITS, x-((fixed_t)line->v1.x<<FRACBITS));
     ((y - ((fixed_t)line->v1.y<<FRACBITS) >> 8)) * line->dx >= line->dy * ((x - ((fixed_t)line->v1.x<<FRACBITS)) >> 8);
 }
+#endif
 
 //
 // P_BoxOnLineSide
@@ -214,10 +216,10 @@ static inline fixed_t CONSTFUNC FixedDiv(fixed_t a, fixed_t b)
 
 static fixed_t PUREFUNC P_InterceptVector3(const divline_t *v2, const divline_t *v1)
 {
-	fixed_t a = (v1->dy >> FRACBITS) * ((v1->x - v2->x) >> 8);
-	fixed_t b = (v1->dx >> FRACBITS) * ((v2->y - v1->y) >> 8);
-	fixed_t c = FixedMul(v2->dx, v1->dy >> 8);
-	fixed_t d = FixedMul(v2->dy, v1->dx >> 8);
+	fixed_t a = (v1->dy >> FRACBITS) * FixedShr8(v1->x - v2->x);
+	fixed_t b = (v1->dx >> FRACBITS) * FixedShr8(v2->y - v1->y);
+	fixed_t c = FixedMul(v2->dx, FixedShr8(v1->dy));
+	fixed_t d = FixedMul(v2->dy, FixedShr8(v1->dx));
 
 	fixed_t num = a + b;
 	fixed_t den = c - d;
@@ -276,6 +278,7 @@ void P_LineOpening(const line_t __far* linedef)
 // THING POSITION SETTING
 //
 
+#if !defined MACHINE_80186	// else they're in p_minda.asm
 //
 // P_UnsetThingPosition
 // Unlinks a thing from block map and sectors.
@@ -399,6 +402,7 @@ void P_SetThingPosition(mobj_t __far* thing)
         thing->bnext = NULL, thing->bprev = NULL;
     }
 }
+#endif
 
 //
 // BLOCK MAP ITERATORS

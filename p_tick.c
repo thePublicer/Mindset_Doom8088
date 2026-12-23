@@ -48,6 +48,10 @@ int32_t _g_leveltime; // tics in game play for par
 // a special class of thinkers, to allow more efficient searches.
 thinker_t _g_thinkerclasscap;
 
+// Things that never do anything. They have no function, and they're not in the
+// list above, so P_RunThinkers doesn't have to skip them.
+thinker_t _g_idlethinkers;
+
 
 //
 // THINKERS
@@ -66,6 +70,7 @@ thinker_t _g_thinkerclasscap;
 void P_InitThinkers(void)
 {
   _g_thinkerclasscap.prev = _g_thinkerclasscap.next  = &_g_thinkerclasscap;
+  _g_idlethinkers.prev    = _g_idlethinkers.next     = &_g_idlethinkers;
 }
 
 //
@@ -73,12 +78,23 @@ void P_InitThinkers(void)
 // Adds a new thinker at the end of the list.
 //
 
+static void P_LinkThinker(thinker_t __far* thinker, thinker_t* cap)
+{
+  cap->prev->next = thinker;
+  thinker->next = cap;
+  thinker->prev = cap->prev;
+  cap->prev = thinker;
+}
+
 void P_AddThinker(thinker_t __far* thinker)
 {
-  _g_thinkerclasscap.prev->next = thinker;
-  thinker->next = &_g_thinkerclasscap;
-  thinker->prev = _g_thinkerclasscap.prev;
-  _g_thinkerclasscap.prev = thinker;
+  P_LinkThinker(thinker, &_g_thinkerclasscap);
+}
+
+// Adds a thinker without a function.
+void P_AddIdleThinker(thinker_t __far* thinker)
+{
+  P_LinkThinker(thinker, &_g_idlethinkers);
 }
 
 //
@@ -125,7 +141,7 @@ static void P_RemoveThingDelayed(thinker_t __far* thinker)
     mobj_t __far* thing = (mobj_t __far*)thinker;
 
     if(thing->flags & MF_POOLED)
-        thing->type = MT_NOTHING;
+        P_FreePooledMobj(thing);
     else
         Z_Free(thinker);
 }
@@ -150,6 +166,14 @@ void P_RemoveThinker(thinker_t __far* thinker)
 
 void P_RemoveThing(mobj_t __far* thing)
 {
+  if (!thing->thinker.function)
+  {
+    // P_RunThinkers has to remove it
+    thinker_t __far* next = thing->thinker.next;
+    (next->prev = thing->thinker.prev)->next = next;
+    P_AddThinker(&thing->thinker);
+  }
+
   thing->thinker.function = P_RemoveThingDelayed;
 }
 

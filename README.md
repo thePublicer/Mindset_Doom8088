@@ -217,6 +217,6 @@ Speed of demo3 on an emulated Tandy 2000 with 768 kB, in frames per second:
 
 |Effective resolution|`-timedemo`|Playing|
 |--------------------|-----------|-------|
-|30x128              |4.8        |2.7    |
-|60x128              |3.6        |2.2    |
-|120x128             |2.1        |1.5    |
+|30x128              |5.0        |2.9    |
+|60x128              |3.7        |2.3    |
+|120x128             |2.1        |1.6    |

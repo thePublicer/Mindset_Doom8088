@@ -14,9 +14,9 @@
 ; You should have received a copy of the GNU General Public License
 ; along with this program. If not, see <https://www.gnu.org/licenses/>.
 ;
-; The slowest parts of the game logic for the Mindset, for Open Watcom's
-; assembler: running the thinkers, finding the subsector of a point, collision
-; detection and line of sight.
+; The slowest parts of the game logic for the Mindset and the Tandy 2000, for
+; Open Watcom's assembler: running the thinkers, finding the subsector of a
+; point, linking things, collision detection and line of sight.
 ;
 ; These give exactly the same results as the C code, else demos go out of sync.
 ; Lines and nodes have integer coordinates. So instead of comparing 32 bit
@@ -41,7 +41,13 @@ TH_FUNCTION		equ 8
 MOBJ_X			equ 12
 MOBJ_Y			equ 16
 MOBJ_Z			equ 20
+MOBJ_SNEXT		equ 24
+MOBJ_SPREV		equ 28
+MOBJ_SPRITE		equ 36
+MOBJ_FRAME		equ 38
 MOBJ_BNEXT		equ 40
+MOBJ_BPREV		equ 44
+MOBJ_SUBSECTOR	equ 48
 MOBJ_FLOORZ		equ 52
 MOBJ_RADIUS		equ 64
 MOBJ_MOMX		equ 72
@@ -50,14 +56,22 @@ MOBJ_MOMZ		equ 80
 MOBJ_TICS		equ 86
 MOBJ_STATE		equ 88
 MOBJ_FLAGS		equ 90
+MOBJ_SECTORLIST	equ 110
 
 MF_SPECIAL		equ 1
 MF_SOLID		equ 2
 MF_SHOOTABLE	equ 4
+MF_NOSECTOR		equ 8
+MF_NOBLOCKMAP	equ 16
 MF_COUNTKILL_HIGH equ 40h	; high word of MF_COUNTKILL
 
 ; state_t
+STATE_SPRITE	equ 0
+STATE_FRAME		equ 1
+STATE_TICS		equ 3
+STATE_ACTION	equ 5
 STATE_NEXTSTATE	equ 9
+STATE_SIZE		equ 11
 
 ; line_t
 LINE_X1			equ 0
@@ -80,6 +94,9 @@ NODE_DX			equ 4
 NODE_DY			equ 6
 NODE_CHILDREN	equ 24
 NODE_SIZE		equ 28
+
+; sector_t
+SECTOR_THINGLIST equ 22
 
 ; subsector_t
 SUB_NUMLINES	equ 4
@@ -114,6 +131,9 @@ _DATA segment word public 'DATA'
 	extrn __g_lines:word
 	extrn __g_segs:word
 	extrn __g_subsectors:word
+	extrn __g_sectors:word
+	extrn __g_numsectors:word
+	extrn __g_rejectmatrix:word
 
 	; r_draw.c
 	extrn _nodes:word
@@ -125,12 +145,16 @@ _DATA segment word public 'DATA'
 	extrn _tmthing:word
 	extrn _tmx:word
 	extrn _tmy:word
+	extrn __s_sector_list:word
 
 	; p_sight.c
 	extrn _los:word
 
 	; p_tick.c
 	extrn __g_thinkerclasscap:word
+
+	; info.c
+	extrn _states:word
 
 	; g_game.c
 	extrn __g_respawnmonsters:byte
@@ -152,8 +176,9 @@ boxlines		dw MAXBOXLINES dup (?)	; offsets
 sight_box		dw ?, ?, ?, ?
 sight_x			dw ?
 sight_y			dw ?
+sight_endx		dw ?
+sight_endy		dw ?
 sight_seg		dw ?
-sight_count		dw ?
 sight_axis		db ?		; is the trace horizontal or vertical?
 				db ?
 _DATA ends
@@ -163,6 +188,7 @@ _DATA ends
 	extrn P_SetMobjState_:far
 	extrn P_IsLineCrossingTrace_:far
 	extrn P_CrossSightLine_:far
+	extrn P_CreateSecNodeList_:far
 
 PMINDA_TEXT segment word public 'CODE'
 	assume cs:PMINDA_TEXT, ds:DGROUP, ss:DGROUP
@@ -222,6 +248,77 @@ endm
 ;   changes ax, bx, cx, dx, si, di
 ;
 crossproduct proc near
+	; Usually the high words are enough: if d = y * dx - x * dy, then the low
+	; bytes can't change the sign if |d| >= |dx| + |dy|. The high words of the
+	; products must fit in a byte, else the 32 bit results below overflow.
+	push dx
+	push ax
+	mov ax, si
+	imul dx
+	add dx, 80h
+	test dh, dh
+	jnz cp_exact
+	push dx
+	mov bx, ax
+	mov ax, di
+	imul cx
+	add dx, 80h
+	test dh, dh
+	jnz cp_exact2
+	sub ax, bx
+	pop bx
+	sbb dx, bx
+	jz cp_positive
+	inc dx
+	jz cp_negative
+	dec dx
+	jz cp_positive
+	add sp, 4
+	test dx, dx
+	ret
+
+; |dx| + |dy| in dx
+cp_sum macro
+	local dxpositive, dypositive
+	push bp
+	mov bp, sp
+	mov dx, [bp+4]
+	pop bp
+	test dx, dx
+	jns dypositive
+	neg dx
+dypositive:
+	mov bx, cx
+	test bx, bx
+	jns dxpositive
+	neg bx
+dxpositive:
+	add dx, bx
+endm
+
+cp_positive:
+	cp_sum
+	cmp ax, dx
+	jb cp_exact
+	add sp, 4
+	xor ax, ax
+	ret
+
+cp_negative:
+	neg ax
+	jz cp_exact
+	cp_sum
+	cmp ax, dx
+	jb cp_exact
+	add sp, 4
+	or ax, -1
+	ret
+
+cp_exact2:
+	pop dx
+cp_exact:
+	pop ax
+	pop dx
 	push cx
 	push di
 	push ax
@@ -353,6 +450,73 @@ pod_negative:
 	jns pod_back
 	jmp pod_front
 P_PointOnDivlineSide_ endp
+
+
+;
+; int16_t P_PointOnLineSide(fixed_t x, fixed_t y, const line_t __far* line)
+;
+; input:
+;   dx:ax = x
+;   cx:bx = y
+;   on the stack: line
+;
+; output:
+;   ax = 0 or 1
+;
+	public P_PointOnLineSide_
+P_PointOnLineSide_ proc far
+	push bp
+	mov bp, sp
+	push si
+	push di
+	les si, dword ptr [bp+6]
+	mov di, es:[si+LINE_DX]
+	test di, di
+	jz pol_vertical
+	cmp word ptr es:[si+LINE_DY], 0
+	je pol_horizontal
+
+	mov al, ah
+	mov ah, bh
+	xchg cx, di
+	sub di, es:[si+LINE_Y1]
+	mov bx, dx
+	sub bx, es:[si+LINE_X1]
+	mov dx, es:[si+LINE_DY]
+	mov si, bx
+	call crossproduct
+	jl pol_front
+pol_back:
+	mov ax, 1
+pol_return:
+	pop di
+	pop si
+	pop bp
+	ret 4
+
+pol_vertical:
+	; x <= x1 ? dy > 0 : dy < 0
+	mov di, es:[si+LINE_DY]
+	neg ax
+	adc dx, 0				; ceil(x)
+	cmp dx, es:[si+LINE_X1]
+	jle pol_compare
+	neg di
+	jmp short pol_compare
+pol_horizontal:
+	; y <= y1 ? dx < 0 : dx > 0
+	neg bx
+	adc cx, 0				; ceil(y)
+	cmp cx, es:[si+LINE_Y1]
+	jg pol_compare
+	neg di
+pol_compare:
+	test di, di
+	jg pol_back
+pol_front:
+	xor ax, ax
+	jmp pol_return
+P_PointOnLineSide_ endp
 
 
 ;
@@ -489,6 +653,44 @@ pis_trivial:
 R_PointInSubsector_ endp
 
 
+;
+; void P_SetBox(fixed_t x, fixed_t y)
+;
+; Sets tmx and tmy, and _g_tmbbox to the box around tmthing if it's there.
+; A radius is an integer.
+;
+; input:
+;   dx:ax = x
+;   cx:bx = y
+;
+	public P_SetBox_
+P_SetBox_ proc far
+	push si
+	mov _tmx, ax
+	mov __g_tmbbox+BOXLEFT*4, ax
+	mov __g_tmbbox+BOXRIGHT*4, ax
+	mov _tmx+2, dx
+	mov _tmy, bx
+	mov __g_tmbbox+BOXTOP*4, bx
+	mov __g_tmbbox+BOXBOTTOM*4, bx
+	mov _tmy+2, cx
+	les si, dword ptr _tmthing
+	mov ax, es:[si+MOBJ_RADIUS+2]
+	mov bx, ax
+	add ax, dx
+	mov __g_tmbbox+BOXRIGHT*4+2, ax
+	sub dx, bx
+	mov __g_tmbbox+BOXLEFT*4+2, dx
+	mov ax, bx
+	add ax, cx
+	mov __g_tmbbox+BOXTOP*4+2, ax
+	sub cx, bx
+	mov __g_tmbbox+BOXBOTTOM*4+2, cx
+	pop si
+	ret
+P_SetBox_ endp
+
+
 ; ax = floor(a)
 floor16 macro a
 	mov ax, word ptr a+2
@@ -512,6 +714,36 @@ if radius
 	add ax, radius
 endif
 	sar ax, MAPBTOFRAC
+endm
+
+; The blocks from position - si to position + si, limited to the size of the map
+;
+; output:
+;   ax = first block
+;   bx = number of blocks, jumps to nothing if there are none
+;   changes cx
+thingblocks macro position, origin, size, nothing
+	local lowok, highok
+	mov cx, position
+	mov ax, position+2
+	sub cx, origin
+	sbb ax, origin+2
+	mov bx, ax
+	sub ax, si
+	sar ax, MAPBTOFRAC
+	jns lowok
+	xor ax, ax
+lowok:
+	add bx, si
+	sar bx, MAPBTOFRAC
+	cmp bx, size
+	jl highok
+	mov bx, size
+	dec bx
+highok:
+	sub bx, ax
+	jl nothing
+	inc bx
 endm
 
 ; Sets the blocks that overlap with _g_tmbbox, limited to the size of the map.
@@ -565,6 +797,9 @@ BI_COLUMNS		equ 8		; number of columns left
 BI_ROWS			equ 10		; number of rows
 BI_COUNT		equ 12		; number of rows left
 BI_BLOCK		equ 14		; offset of the block
+
+BI_RADIUS		equ 16		; of tmthing
+BI_WIDTH		equ 18		; _g_bmapwidth * 4
 
 BI_LINES		equ 16		; offset of _g_lines
 BI_CEILTOP		equ 18
@@ -841,37 +1076,47 @@ P_BoxThingsIterator_ proc far
 	mov bp, sp
 	push dx
 	push ax
-	sub sp, BI_BLOCK-BI_FUNC
+	sub sp, BI_WIDTH-BI_FUNC
 	push bx
 	push cx
 	push si
 	push di
 	push es
 
-	blockrange MAXRADIUS, bti_return_true
+	les bx, dword ptr _tmthing
+	mov si, es:[bx+MOBJ_RADIUS+2]
+	mov [bp-BI_RADIUS], si
+	add si, MAXRADIUS
+
+	thingblocks _tmx, __g_bmaporgx, __g_bmapwidth, bti_return_true
+	mov [bp-BI_COLUMNS], bx
+	mov di, ax
+	thingblocks _tmy, __g_bmaporgy, __g_bmapheight, bti_return_true
+	mov [bp-BI_ROWS], bx
+
+	mov bx, __g_bmapwidth
+	mul bx
+	add ax, di
+	shl ax, 2
+	add ax, __g_blocklinks
+	mov [bp-BI_X], ax
+	shl bx, 2
+	mov [bp-BI_WIDTH], bx
+	mov es, __g_blocklinks+2
 
 bti_column:
 	mov ax, [bp-BI_ROWS]
 	mov [bp-BI_COUNT], ax
 	mov bx, [bp-BI_X]
-	inc word ptr [bp-BI_X]
-	shl bx, 2
-	add bx, __g_blocklinks
+	add word ptr [bp-BI_X], 4
 
 bti_row:
-	mov [bp-BI_BLOCK], bx
-	mov es, __g_blocklinks+2
 	mov ax, es:[bx]
-	mov dx, es:[bx+2]
-	mov cx, ax
-	or cx, dx
-	jnz bti_thing
+	or ax, es:[bx+2]
+	jnz bti_things
 
 bti_endofblock:
-	mov bx, [bp-BI_BLOCK]
-	mov ax, __g_bmapwidth
-	shl ax, 2
-	add bx, ax
+	add bx, [bp-BI_WIDTH]
 	dec word ptr [bp-BI_COUNT]
 	jnz bti_row
 	dec word ptr [bp-BI_COLUMNS]
@@ -890,20 +1135,45 @@ bti_return:
 	pop bp
 	ret
 
-; dx:ax = thing
+bti_things:
+	mov [bp-BI_BLOCK], bx
+	les bx, es:[bx]
+	jmp short bti_thing
+
+bti_blockdone:
+	mov bx, [bp-BI_BLOCK]
+	mov es, __g_blocklinks+2
+	jmp bti_endofblock
+
+bti_next:
+	les bx, es:[bx+MOBJ_BNEXT]
+	mov ax, es
+	or ax, bx
+	jz bti_blockdone
+
+; es:bx = thing
 bti_thing:
-	mov es, dx
-	mov bx, ax
 	test byte ptr es:[bx+MOBJ_FLAGS], MF_SOLID or MF_SPECIAL or MF_SHOOTABLE
 	jz bti_next
 
-	les si, dword ptr _tmthing
-	mov cx, es:[si+MOBJ_RADIUS]
-	mov di, es:[si+MOBJ_RADIUS+2]
-	mov es, dx
-	add cx, es:[bx+MOBJ_RADIUS]
-	adc di, es:[bx+MOBJ_RADIUS+2]	; di:cx = blockdist
+	; Most things are too far away. Their distance is > blockdist if the
+	; distance between the high words is, else calculate it.
+	mov di, es:[bx+MOBJ_RADIUS+2]
+	add di, [bp-BI_RADIUS]			; blockdist, an integer
+	mov si, di
+	shl si, 1
+	mov ax, es:[bx+MOBJ_X+2]
+	sub ax, _tmx+2
+	add ax, di
+	cmp ax, si
+	ja bti_next
+	mov ax, es:[bx+MOBJ_Y+2]
+	sub ax, _tmy+2
+	add ax, di
+	cmp ax, si
+	ja bti_next
 
+	xor cx, cx
 	mov ax, es:[bx+MOBJ_X]
 	mov dx, es:[bx+MOBJ_X+2]
 	sub ax, _tmx
@@ -945,14 +1215,227 @@ bti_hit:
 	test al, al
 	jz bti_return			; return false
 
-bti_next:
-	mov ax, es:[bx+MOBJ_BNEXT]
-	mov dx, es:[bx+MOBJ_BNEXT+2]
-	mov cx, ax
-	or cx, dx
-	jnz bti_thing
-	jmp bti_endofblock
+	jmp bti_next
 P_BoxThingsIterator_ endp
+
+
+; Puts thing ds:si at the start of list es:di
+linkthing macro next, prev
+	local first
+	mov ax, es:[di]
+	mov dx, es:[di+2]
+	mov [si+next], ax
+	mov [si+next+2], dx
+	mov [si+prev], di
+	mov [si+prev+2], es
+	mov es:[di], si
+	mov es:[di+2], ds
+	mov bx, ax
+	or ax, dx
+	jz first
+	mov es, dx
+	lea ax, [si+next]
+	mov es:[bx+prev], ax
+	mov es:[bx+prev+2], ds
+first:
+endm
+
+; Removes thing ds:si from the list. es:di = its prev pointer
+unlinkthing macro next, prev
+	local last
+	mov bx, [si+next]
+	mov dx, [si+next+2]
+	mov es:[di], bx
+	mov es:[di+2], dx
+	mov ax, bx
+	or ax, dx
+	jz last
+	mov ax, es
+	mov es, dx
+	mov es:[bx+prev], di
+	mov es:[bx+prev+2], ax
+last:
+endm
+
+
+;
+; void P_SetThingPosition(mobj_t __far* thing)
+;
+; input:
+;   dx:ax = thing
+;
+	public P_SetThingPosition_
+P_SetThingPosition_ proc far
+	push bx
+	push cx
+	push si
+	push di
+
+	; link into subsector
+	mov si, ax
+	push dx
+	mov es, dx
+	mov ax, es:[si+MOBJ_X]
+	mov dx, es:[si+MOBJ_X+2]
+	mov bx, es:[si+MOBJ_Y]
+	mov cx, es:[si+MOBJ_Y+2]
+	push cs
+	call near ptr R_PointInSubsector_
+	pop ds
+	mov [si+MOBJ_SUBSECTOR], ax
+	mov [si+MOBJ_SUBSECTOR+2], dx
+	test byte ptr [si+MOBJ_FLAGS], MF_NOSECTOR
+	jnz stp_blockmap
+
+	; invisible things don't go into the sector links
+	mov es, dx
+	mov bx, ax
+	les di, es:[bx]
+	add di, SECTOR_THINGLIST
+	linkthing MOBJ_SNEXT, MOBJ_SPREV
+
+	mov ax, si
+	mov dx, ds
+	push ds
+	push ss
+	pop ds
+	call P_CreateSecNodeList_
+	pop ds
+
+stp_blockmap:
+	; inert things don't need to be in blockmap
+	test byte ptr [si+MOBJ_FLAGS], MF_NOBLOCKMAP
+	jnz stp_return
+	mov ax, [si+MOBJ_X]
+	sub ax, ss:__g_bmaporgx
+	mov cx, [si+MOBJ_X+2]
+	sbb cx, ss:__g_bmaporgx+2
+	sar cx, MAPBTOFRAC
+	cmp cx, ss:__g_bmapwidth
+	jae stp_offmap
+	mov ax, [si+MOBJ_Y]
+	sub ax, ss:__g_bmaporgy
+	mov ax, [si+MOBJ_Y+2]
+	sbb ax, ss:__g_bmaporgy+2
+	sar ax, MAPBTOFRAC
+	cmp ax, ss:__g_bmapheight
+	jae stp_offmap
+	mul ss:__g_bmapwidth
+	add ax, cx
+	shl ax, 2
+	les di, dword ptr ss:__g_blocklinks
+	add di, ax
+	linkthing MOBJ_BNEXT, MOBJ_BPREV
+
+stp_return:
+	push ss
+	pop ds
+	pop di
+	pop si
+	pop cx
+	pop bx
+	ret
+
+stp_offmap:
+	xor ax, ax
+	mov [si+MOBJ_BNEXT], ax
+	mov [si+MOBJ_BNEXT+2], ax
+	mov [si+MOBJ_BPREV], ax
+	mov [si+MOBJ_BPREV+2], ax
+	jmp stp_return
+P_SetThingPosition_ endp
+
+
+;
+; void P_UnsetThingPosition(mobj_t __far* thing)
+;
+; input:
+;   dx:ax = thing
+;
+	public P_UnsetThingPosition_
+P_UnsetThingPosition_ proc far
+	push bx
+	push si
+	push di
+	mov si, ax
+	mov ds, dx
+
+	test byte ptr [si+MOBJ_FLAGS], MF_NOSECTOR
+	jnz utp_blockmap
+	les di, [si+MOBJ_SPREV]
+	unlinkthing MOBJ_SNEXT, MOBJ_SPREV
+
+	; P_CreateSecNodeList and P_DelSeclist need the sector list
+	xor ax, ax
+	xchg ax, [si+MOBJ_SECTORLIST]
+	mov ss:__s_sector_list, ax
+	xor ax, ax
+	xchg ax, [si+MOBJ_SECTORLIST+2]
+	mov ss:__s_sector_list+2, ax
+
+utp_blockmap:
+	test byte ptr [si+MOBJ_FLAGS], MF_NOBLOCKMAP
+	jnz utp_return
+	les di, [si+MOBJ_BPREV]
+	mov ax, es
+	or ax, di
+	jz utp_return			; it's off the map
+	unlinkthing MOBJ_BNEXT, MOBJ_BPREV
+
+utp_return:
+	push ss
+	pop ds
+	pop di
+	pop si
+	pop bx
+	ret
+P_UnsetThingPosition_ endp
+
+
+; Offset of a mobj_t's sector / size of a sector_t. The offset is a multiple of
+; it, so it's halved and then multiplied with the inverse of 29 modulo 65536.
+sectornum macro register
+	sub register, __g_sectors
+	shr register, 1
+	imul register, register, 49717-65536
+endm
+
+;
+; boolean P_IsSightRejected(mobj_t __far* t1, mobj_t __far* t2)
+;
+; Is the sight between the sectors of two things rejected by the REJECT table?
+;
+; input:
+;   dx:ax = t1
+;   cx:bx = t2
+;
+; output:
+;   al
+;
+	public P_IsSightRejected_
+P_IsSightRejected_ proc far
+	push si
+	mov si, ax
+	mov es, dx
+	les si, es:[si+MOBJ_SUBSECTOR]
+	mov ax, es:[si]
+	sectornum ax
+	mov es, cx
+	les bx, es:[bx+MOBJ_SUBSECTOR]
+	mov bx, es:[bx]
+	sectornum bx
+	mul __g_numsectors
+	add bx, ax
+	mov cl, bl
+	sar bx, 3
+	les si, dword ptr __g_rejectmatrix
+	mov al, es:[bx+si]
+	and cl, 7
+	shr al, cl
+	and al, 1
+	pop si
+	ret
+P_IsSightRejected_ endp
 
 
 ;
@@ -1041,6 +1524,7 @@ P_CrossBSPNode_ proc far
 	push dx
 	push si
 	push di
+	push bp
 	push es
 
 	push ax
@@ -1056,6 +1540,10 @@ P_CrossBSPNode_ proc far
 	mov sight_x, ax
 	ceil16 _los+LOS_START+4
 	mov sight_y, ax
+	ceil16 _los+LOS_T2
+	mov sight_endx, ax
+	ceil16 _los+LOS_T2+4
+	mov sight_endy, ax
 
 	mov sight_axis, 1
 	mov ax, _los+LOS_DX
@@ -1074,6 +1562,7 @@ cbn_axis:
 	inc ax
 cbn_return:
 	pop es
+	pop bp
 	pop di
 	pop si
 	pop dx
@@ -1083,57 +1572,134 @@ cbn_return:
 P_CrossBSPNode_ endp
 
 
+; dx:ax = (y - node.y) * node.dx - (x - node.x) * node.dy, with the flags for jl
+;
+; input:
+;   es:bx = node, cx = node.dx, bp = node.dy
+nodeproduct macro x, y
+	mov ax, x
+	sub ax, es:[bx+NODE_X]
+	imul bp
+	mov si, ax
+	mov di, dx
+	mov ax, y
+	sub ax, es:[bx+NODE_Y]
+	imul cx
+	sub ax, si
+	sbb dx, di
+endm
+
+; A node that's parallel to an axis.
+;
+; input:
+;   ax = position of the node on the other axis
+;   dx = > 0 if the low side is the back side, else < 0
+;   startlo, endlo = floor of the start and the end of the trace
+;   starthi, endhi = ceil of the start and the end of the trace
+straightnode macro startlo, starthi, endlo, endhi
+	local lowfront, startfront1, startfront2
+	test dx, dx
+	js lowfront
+	cmp startlo, ax
+	jge startfront1
+	cmp endlo, ax
+	jl cn_back
+	jmp cn_crossfromback
+startfront1:
+	cmp endhi, ax
+	jg cn_front
+	jmp cn_crossfromfront
+lowfront:
+	cmp starthi, ax
+	jle startfront2
+	cmp endhi, ax
+	jg cn_back
+	jmp cn_crossfromback
+startfront2:
+	cmp endlo, ax
+	jl cn_front
+	jmp cn_crossfromfront
+endm
+
+
+cn_isubsector:
+	jmp cn_subsector
+cn_isvertical:
+	jmp cn_vertical
+cn_ishorizontal:
+	jmp cn_horizontal
+
+; The start of the trace is at the front of a node if it's on it. If the end is
+; on a node, then the node is crossed.
+;
 ; input:
 ;   ax = bspnum
 ;
 ; output:
-;   carry if it's blocked
+;   carry if it's blocked, changes everything except ds
 crossnode proc near
+	mov es, _nodes+2
 	test ax, ax
-	js cn_subsector
+	js cn_isubsector
 
+cn_node:
 	imul bx, ax, NODE_SIZE
 	add bx, _nodes
-	mov es, _nodes+2
-
-	mov si, _los+LOS_T2+2
-	sub si, es:[bx+NODE_X]
-	mov di, _los+LOS_T2+6
-	sub di, es:[bx+NODE_Y]
 	mov cx, es:[bx+NODE_DX]
 	mov dx, es:[bx+NODE_DY]
-	push bx
-	mov bx, offset DGROUP:_los+LOS_T2
-	call divlineside
-	pop bx
-	push ax
+	jcxz cn_isvertical
+	test dx, dx
+	jz cn_ishorizontal
 
-	mov si, _los+LOS_START+2
-	sub si, es:[bx+NODE_X]
-	mov di, _los+LOS_START+6
-	sub di, es:[bx+NODE_Y]
-	mov cx, es:[bx+NODE_DX]
-	mov dx, es:[bx+NODE_DY]
-	push bx
-	mov bx, offset DGROUP:_los+LOS_START
-	call divlineside
-	pop bx
-	pop dx					; dl = side of the end
-	and ax, 1				; al = side of the start
+	mov bp, dx
+	nodeproduct _los+LOS_START+2, _los+LOS_START+6
+	jl cn_startfront
+	or ax, dx
+	jz cn_startfront
+	nodeproduct _los+LOS_T2+2, _los+LOS_T2+6
+	jl cn_crossfromback
+	or ax, dx
+	jz cn_crossfromback
 
-	mov si, ax
-	shl si, 1
-	cmp al, dl
-	mov ax, es:[bx+si+NODE_CHILDREN]
-	je crossnode			; doesn't touch the other side
+cn_back:
+	mov ax, es:[bx+NODE_CHILDREN+2]
+	test ax, ax
+	jns cn_node
+	jmp cn_subsector
+
+cn_startfront:
+	nodeproduct _los+LOS_T2+2, _los+LOS_T2+6
+	jge cn_crossfromfront
+
+cn_front:
+	mov ax, es:[bx+NODE_CHILDREN]
+	test ax, ax
+	jns cn_node
+	jmp cn_subsector
 
 	; the partition plane is crossed here
-	xor si, 2
-	push word ptr es:[bx+si+NODE_CHILDREN]
+cn_crossfromback:
+	push word ptr es:[bx+NODE_CHILDREN]
+	mov ax, es:[bx+NODE_CHILDREN+2]
+	jmp short cn_cross
+cn_crossfromfront:
+	push word ptr es:[bx+NODE_CHILDREN+2]
+	mov ax, es:[bx+NODE_CHILDREN]
+cn_cross:
 	call crossnode			; cross the starting side
 	pop ax
 	jnc crossnode			; cross the ending side
 	ret
+
+cn_vertical:
+	mov ax, es:[bx+NODE_X]
+	straightnode _los+LOS_START+2, sight_x, _los+LOS_T2+2, sight_endx
+
+cn_horizontal:
+	mov dx, cx
+	neg dx
+	mov ax, es:[bx+NODE_Y]
+	straightnode _los+LOS_START+6, sight_y, _los+LOS_T2+6, sight_endy
 
 cn_subsector:
 	cmp ax, -1
@@ -1146,22 +1712,20 @@ cn_notfirst:
 	add bx, __g_subsectors
 	mov es, __g_subsectors+2
 	mov ax, es:[bx+SUB_NUMLINES]
-	mov sight_count, ax
-	imul ax, word ptr es:[bx+SUB_FIRSTLINE], SEG_SIZE
-	add ax, __g_segs
-	jmp short cn_first
+	mov bp, ax				; number of lines left
+	imul si, word ptr es:[bx+SUB_FIRSTLINE], SEG_SIZE
+	add si, __g_segs
+	jmp short cn_next
 
-cn_next:
-	mov ax, sight_seg
-	add ax, SEG_SIZE
-cn_first:
-	mov sight_seg, ax
-	dec sight_count
+cn_reload:
+	mov si, sight_seg
+cn_next:					; si = next seg
+	dec bp
 	js cn_passed
 
 	mov es, __g_segs+2
-	mov bx, ax
-	imul bx, word ptr es:[bx+SEG_LINENUM], LINE_SIZE
+	imul bx, word ptr es:[si+SEG_LINENUM], LINE_SIZE
+	add si, SEG_SIZE
 	add bx, __g_lines
 	mov es, __g_lines+2
 
@@ -1185,6 +1749,7 @@ cn_first:
 	jl cn_next
 
 	; Forget this line if it doesn't cross the line of sight
+	mov sight_seg, si
 	cmp sight_axis, 0
 	jne cn_axis
 	mov si, es:[bx+LINE_X1]
@@ -1196,7 +1761,7 @@ cn_first:
 	call tracesigns
 	pop cx
 	cmp al, cl
-	je cn_next
+	je cn_reload
 
 cn_crosses:
 	; line isn't crossed?
@@ -1211,15 +1776,16 @@ cn_crosses:
 	call sightlineside
 	pop cx
 	cmp al, cl
-	je cn_next
+	je cn_reload
 
 	mov ax, bx
 	mov dx, es
 	mov bx, sight_seg
+	sub bx, SEG_SIZE
 	mov cx, __g_segs+2
 	call P_CrossSightLine_
 	test al, al
-	jnz cn_next
+	jnz cn_reload
 	stc
 	ret
 
@@ -1237,7 +1803,7 @@ cn_axis:
 	pop bx
 	test al, al
 	jnz cn_crosses
-	jmp cn_next
+	jmp cn_reload
 crossnode endp
 
 
@@ -1311,13 +1877,13 @@ P_RunThinkers_ proc far
 	push di
 	push es
 
-	lds bx, dword ptr __g_thinkerclasscap+TH_NEXT
+	mov bx, offset DGROUP:__g_thinkerclasscap
+
+rt_next:
+	lds bx, dword ptr [bx+TH_NEXT]
 
 ; ds:bx = thinker
 rt_loop:
-	cmp bx, offset DGROUP:__g_thinkerclasscap
-	je rt_maybeend
-rt_thinker:
 	mov ax, [bx+TH_FUNCTION]
 	cmp ax, offset P_MobjThinker_
 	jne rt_notmobjthinker
@@ -1339,23 +1905,19 @@ rt_thinker:
 	cmp ax, [bx+MOBJ_FLOORZ+2]
 	jne rt_call
 
-	cmp word ptr [bx+MOBJ_TICS], -1
-	je rt_forever
-
-rt_countdown:
 	dec word ptr [bx+MOBJ_TICS]
-	jz rt_nextstate
+	jg rt_next
+	js rt_forever			; it was -1
+	jmp rt_nextstate
 
-rt_next:
-	lds bx, dword ptr [bx+TH_NEXT]
+; It has no function, and that's how the list ends
+rt_nofunction:
 	cmp bx, offset DGROUP:__g_thinkerclasscap
-	jne rt_thinker
-
-rt_maybeend:
+	jne rt_next
 	mov ax, ds
 	mov dx, ss
 	cmp ax, dx
-	jne rt_thinker
+	jne rt_next
 
 	pop es
 	pop di
@@ -1366,6 +1928,8 @@ rt_maybeend:
 	ret
 
 rt_forever:
+	inc word ptr [bx+MOBJ_TICS]
+
 	; check for nightmare respawn
 	cmp ss:__g_respawnmonsters, 0
 	je rt_next
@@ -1374,17 +1938,19 @@ rt_forever:
 	jmp short rt_call
 
 rt_notmobjthinker:
-	mov dx, [bx+TH_FUNCTION+2]
-	mov cx, ax
-	or cx, dx
-	jz rt_next				; no function
 	cmp ax, offset P_MobjBrainlessThinker_
-	jne rt_call
-	cmp dx, seg P_MobjBrainlessThinker_
-	jne rt_call
-	cmp word ptr [bx+MOBJ_TICS], -1
-	jne rt_countdown
+	jne rt_other
+	cmp word ptr [bx+TH_FUNCTION+2], seg P_MobjBrainlessThinker_
+	jne rt_other
+	dec word ptr [bx+MOBJ_TICS]
+	jg rt_next
+	jz rt_nextstate
+	inc word ptr [bx+MOBJ_TICS]	; it was -1
 	jmp rt_next
+
+rt_other:
+	or ax, [bx+TH_FUNCTION+2]
+	jz rt_nofunction
 
 ; The function may free the thinker, so get the next one first
 rt_call:
@@ -1400,7 +1966,28 @@ rt_call:
 	mov ds, di
 	jmp rt_loop
 
+; It's P_SetMobjState. Most states only change how the thing looks.
 rt_nextstate:
+	mov si, [bx+MOBJ_STATE]
+	mov ax, ss:[si+STATE_NEXTSTATE]
+	test ax, ax
+	jz rt_setmobjstate		; S_NULL
+	imul si, ax, STATE_SIZE
+	add si, offset DGROUP:_states
+	mov cx, ss:[si+STATE_ACTION]
+	or cx, ss:[si+STATE_ACTION+2]
+	jnz rt_setmobjstate
+	mov cx, ss:[si+STATE_TICS]
+	jcxz rt_setmobjstate
+	mov [bx+MOBJ_TICS], cx
+	mov [bx+MOBJ_STATE], si
+	mov al, ss:[si+STATE_SPRITE]
+	mov [bx+MOBJ_SPRITE], al
+	mov ax, ss:[si+STATE_FRAME]
+	mov [bx+MOBJ_FRAME], ax
+	jmp rt_next
+
+rt_setmobjstate:
 	mov si, [bx+TH_NEXT]
 	mov di, [bx+TH_NEXT+2]
 	mov ax, bx

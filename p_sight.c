@@ -76,23 +76,24 @@ static int8_t P_DivlineSide(fixed_t x, fixed_t y, const divline_t *node)
 
 static uint16_t PUREFUNC P_InterceptVector2(const divline_t *v2, const divline_t *v1)
 {
-	fixed_t a = (v1->dy >> FRACBITS) * ((v1->x - v2->x) >> 8);
-	fixed_t b = (v1->dx >> FRACBITS) * ((v2->y - v1->y) >> 8);
+	fixed_t a = (v1->dy >> FRACBITS) * FixedShr8(v1->x - v2->x);
+	fixed_t b = (v1->dx >> FRACBITS) * FixedShr8(v2->y - v1->y);
 
 	fixed_t num = a + b;
 
 	if (num == 0)
 		return 0;
 
-	fixed_t c = FixedMul(v2->dx, v1->dy >> 8);
-	fixed_t d = FixedMul(v2->dy, v1->dx >> 8);
+	fixed_t c = FixedMul(v2->dx, FixedShr8(v1->dy));
+	fixed_t d = FixedMul(v2->dy, FixedShr8(v1->dx));
 
 	fixed_t den = c - d;
 
-	if (den == 0 || (den >> 12) == 0)
+	den = FixedShr12(den);
+	if (den == 0)
 		return 0;
 
-	fixed_t r = (num << 4) / (den >> 12);
+	fixed_t r = (num << 4) / den;
 	return (uint32_t)r <= 0xffffu ? r : 0xffffu;
 }
 
@@ -321,6 +322,19 @@ static boolean P_CrossBSPNode(int16_t bspnum)
 #endif
 
 
+#if defined MACHINE_80186
+typedef char assertSectorSize[sizeof(sector_t) == 58 ? 1 : -1];	// p_minda.asm needs it
+
+// in p_minda.asm
+boolean P_IsSightRejected(mobj_t __far* t1, mobj_t __far* t2);
+
+// There's only one address for each thing
+#define thingaddress_t			const mobj_t __far*
+#define thingAddress(thing)		(thing)
+#else
+#define thingaddress_t			uint32_t
+#define thingAddress(thing)		linearAddress(thing)
+
 static uint32_t linearAddress(const void __far* ptr)
 {
 #if defined _M_I86
@@ -335,6 +349,23 @@ static uint32_t linearAddress(const void __far* ptr)
 
 
 //
+// P_IsSightRejected
+// First check for trivial rejection.
+// Determine subsector entries in REJECT table.
+//
+
+static boolean P_IsSightRejected(mobj_t __far* t1, mobj_t __far* t2)
+{
+  const sector_t __far* s1 = t1->subsector->sector;
+  const sector_t __far* s2 = t2->subsector->sector;
+  int16_t pnum = (s1-_g_sectors)*_g_numsectors + (s2-_g_sectors);
+
+  return (_g_rejectmatrix[pnum>>3] & (1 << (pnum&7))) != 0;
+}
+#endif
+
+
+//
 // P_CheckSight
 // Returns true
 //  if a straight line between t1 and t2 is unobstructed.
@@ -344,26 +375,19 @@ static uint32_t linearAddress(const void __far* ptr)
 
 boolean P_CheckSight(mobj_t __far* t1, mobj_t __far* t2)
 {
-  static uint32_t prevlat1;
-  static uint32_t prevlat2;
+  static thingaddress_t prevlat1;
+  static thingaddress_t prevlat2;
   static boolean prevr;
 
-  if (prevlat1 == linearAddress(t1)
-   && prevlat2 == linearAddress(t2))
+  if (prevlat1 == thingAddress(t1)
+   && prevlat2 == thingAddress(t2))
     return prevr;
-  prevlat1 = linearAddress(t1);
-  prevlat2 = linearAddress(t2);
+  prevlat1 = thingAddress(t1);
+  prevlat2 = thingAddress(t2);
 
-  const sector_t __far* s1 = t1->subsector->sector;
-  const sector_t __far* s2 = t2->subsector->sector;
-  int16_t pnum = (s1-_g_sectors)*_g_numsectors + (s2-_g_sectors);
-
-  // First check for trivial rejection.
-  // Determine subsector entries in REJECT table.
-  //
   // Check in REJECT table.
 
-  if (_g_rejectmatrix[pnum>>3] & (1 << (pnum&7)))   // can't possibly be connected
+  if (P_IsSightRejected(t1, t2))   // can't possibly be connected
   {
     prevr = false;
     return prevr;

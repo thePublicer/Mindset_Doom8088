@@ -286,6 +286,8 @@ static void P_LoadThings(int16_t lump)
 
 	for (int16_t i = 0; i < _g_thingPoolSize; i++)
 		_g_thingPool[i].type = MT_NOTHING;
+
+	P_InitMobjPool();
 }
 
 

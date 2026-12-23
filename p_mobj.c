@@ -816,11 +816,29 @@ static think_t P_ThinkerFunctionForType(mobjtype_t type, mobj_t __far* mobj)
 // P_SpawnMobj
 //
 
+// All the things in the pool after this one are in use
+static int16_t lastFreeThing;
+
+void P_InitMobjPool(void)
+{
+    lastFreeThing = _g_thingPoolSize - 1;
+}
+
+void P_FreePooledMobj(mobj_t __far* mobj)
+{
+    mobj->type = MT_NOTHING;
+
+    // The offset can be more than 32767, so it has to be unsigned
+    const int16_t i = (size_t)((byte __far*)mobj - (byte __far*)_g_thingPool) / sizeof(mobj_t);
+    if (i > lastFreeThing)
+        lastFreeThing = i;
+}
+
 static mobj_t __far* P_NewMobj()
 {
     mobj_t __far* mobj = NULL;
 
-    for(int16_t i = _g_thingPoolSize-1; i >= 0; i--)
+    for(int16_t i = lastFreeThing; i >= 0; i--)
     {
         if(_g_thingPool[i].type == MT_NOTHING)
         {
@@ -828,9 +846,12 @@ static mobj_t __far* P_NewMobj()
             _fmemset (mobj, 0, sizeof (*mobj));
 
             mobj->flags = MF_POOLED;
+            lastFreeThing = i - 1;
             return mobj;
         }
     }
+
+    lastFreeThing = -1;
 
     if(mobj == NULL)
     {
@@ -886,7 +907,10 @@ mobj_t __far* P_SpawnMobj(fixed_t x,fixed_t y,fixed_t z,mobjtype_t type)
     mobj->thinker.function = P_ThinkerFunctionForType(type, mobj);
 
     mobj->target = mobj->lastenemy = NULL;
-    P_AddThinker (&mobj->thinker);
+    if (mobj->thinker.function)
+        P_AddThinker (&mobj->thinker);
+    else
+        P_AddIdleThinker (&mobj->thinker);
     if (!((mobj->flags ^ MF_COUNTKILL) & MF_COUNTKILL))
         _g_totallive++;
     return mobj;
