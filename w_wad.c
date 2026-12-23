@@ -238,6 +238,24 @@ uint16_t PUREFUNC W_LumpLength(int16_t num)
 }
 
 
+#if defined MACHINE_80186
+// Compares the 5th and 6th characters of the names of count lumps, count > 0.
+// Returns how many lumps are left, including the first one that has the same
+// characters, or 0.
+static int16_t W_FindName(const char __far* name, uint16_t chars, int16_t count);
+#pragma aux W_FindName =		\
+	"next:"						\
+	"cmp ax, es:[bx+4]"			\
+	"je found"					\
+	"add bx, 16"				\
+	"loop next"					\
+	"found:"					\
+	parm [es bx] [ax] [cx]		\
+	value [cx]					\
+	modify exact [bx cx]
+#endif
+
+
 // W_GetNumForName
 // bombs out if not found.
 //
@@ -246,6 +264,23 @@ int16_t PUREFUNC W_GetNumForName(const char *name)
 	char name8[8];
 	strncpy(name8, name, sizeof(name8));
 
+#if defined MACHINE_80186
+	// There are more than a thousand names, and starting a level looks up lots of them
+	const uint16_t* name4 = (const uint16_t*)name8;
+	int16_t i = 0;
+
+	while (i < numlumps)
+	{
+		i = numlumps - W_FindName(fileinfo[i].name, name4[2], numlumps - i);
+		if (i < numlumps)
+		{
+			const uint16_t __far* lumpname4 = (const uint16_t __far*)fileinfo[i].name;
+			if (lumpname4[0] == name4[0] && lumpname4[1] == name4[1] && lumpname4[3] == name4[3])
+				return i;
+			i++;
+		}
+	}
+#else
 #if BACKWARDS
 	for (int16_t i = numlumps - 1; i >= 0; i--)
 #else
@@ -257,6 +292,7 @@ int16_t PUREFUNC W_GetNumForName(const char *name)
 			return i;
 		}
 	}
+#endif
 
 	I_Error("W_GetNumForName: %.8s not found", name);
 	return -1;

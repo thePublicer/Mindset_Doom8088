@@ -68,6 +68,8 @@ else
 endif
 
 OPCODE_RET		equ 0c3h
+OPCODE_JMP		equ 0ebh	; jmp short
+OPCODE_SKIP		equ 0a8h	; test al, imm8, to not do a jmp short
 OPCODE_PAIR		equ 089h	; mov [], r16
 OPCODE_MOV_R8	equ 08ah	; mov bl, dh
 if COLSHIFT eq 0
@@ -98,6 +100,7 @@ PATCH_WIDTH		equ 6
 PATCH_SIZE		equ 8
 
 ; patch_t
+PATCH_IMAGEWIDTH equ 0
 PATCH_COLUMNOFS	equ 8
 
 ; seg_t
@@ -172,6 +175,12 @@ KIND_SIMPLE		equ 0		; one patch
 KIND_PATCHES	equ 1		; more patches next to each other
 KIND_OVERLAPPED	equ 2		; overlapping patches
 
+; See FindColumnCacheItem in r_draw.c.
+MAX_CACHE_ENTRIES equ 128
+MAX_CACHE_TRIES	equ 4
+CACHE_HASH		equ 71
+CACHE_STEP		equ 119
+
 ; Turns a column into the offset of its first byte in the back buffer.
 columnoffset macro reg
 	local even_column
@@ -200,6 +209,9 @@ _DATA segment word public 'DATA'
 	extrn _floorclip:word
 	extrn _ceilingclip:word
 	extrn _solidcol:byte
+	extrn _opencolumns:word
+	extrn _fixedcolormap:word
+	extrn _extralight:word
 	extrn _floorplane_color:word
 	extrn _ceilingplane_color:word
 	extrn _rw_distance:word
@@ -261,6 +273,9 @@ _DATA segment word public 'DATA'
 	; g_game.c
 	extrn __g_gametic:word
 
+	; m_menu.c
+	extrn __g_gamma:word
+
 	extrn _spryscale:word
 	extrn _sprtopscreen:word
 	extrn _mfloorclip:word
@@ -285,6 +300,9 @@ endif
 	; w_wad.c
 	extrn _lumpcache:word
 
+	; r_draw.c
+	extrn _columnCacheEntries:word
+
 ; what renderloop needs to know about the top, middle or bottom texture
 tier struc
 tier_tex		dd ?		; texture_t __far*
@@ -292,7 +310,8 @@ tier_num		dw ?		; texture number
 tier_mid		dd ?		; texturemid
 tier_base		dw ?		; texturemid >> COLEXTRABITS
 tier_mask		dw ?		; width mask
-tier_lump		dw ?		; offset of the only patch in lumpcache
+tier_lump		dw ?		; offset of the only patch in lumpcache, or for
+							; overlapping patches the hash of the texture
 tier_kind		db ?		; one of KIND_*
 				db ?
 tier ends
@@ -361,7 +380,7 @@ wall_low		dw ?, ?
 seg_dcvars		dw 9 dup (?)	; draw_column_vars_t for the C functions
 _DATA ends
 
-	extrn R_LoadColorMap_:far
+	extrn _columnCache:far
 	extrn R_ScaleFromGlobalAngleC_:far
 	extrn R_GetTexture_:far
 	extrn finesineapprox_:far
@@ -370,7 +389,6 @@ _DATA ends
 	extrn R_DrawSky_:far
 	extrn R_DrawSegTextureColumn_:far
 	extrn R_RecalcLineFlags_:far
-	extrn R_ClipWallSegment_:far
 ifndef TANDY2000
 	extrn MSFX_Service_:far
 endif
@@ -1000,7 +1018,7 @@ endif
 
 ; Fills in a tier for renderloop.
 settier macro name, texptr, texnum, texmid
-	local done
+	local done, not_overlapped
 	les di, dword ptr texptr
 	mov word ptr name.tier_tex, di
 	mov word ptr name.tier_tex+2, es
@@ -1017,9 +1035,14 @@ settier macro name, texptr, texnum, texmid
 	mov name.tier_base, ax
 	mov ax, es:[di+TEX_WIDTHMASK]
 	mov name.tier_mask, ax
-	mov al, KIND_OVERLAPPED
 	cmp byte ptr es:[di+TEX_OVERLAPPED], 0
-	jne done
+	je not_overlapped
+	mov ax, name.tier_num
+	imul ax, ax, CACHE_HASH
+	mov name.tier_lump, ax
+	mov al, KIND_OVERLAPPED
+	jmp short done
+not_overlapped:
 	mov al, KIND_PATCHES
 	cmp byte ptr es:[di+TEX_PATCHCOUNT], 1
 	jne done
@@ -1046,6 +1069,30 @@ setstep macro var, name
 	mov word ptr cs:[name&_lo-2], ax
 	mov ax, var+2
 	mov word ptr cs:[name&_hi-2], ax
+endm
+
+
+; Jumps to target, or doesn't. Which one is decided by setswitch, because looking
+; at a variable in every column takes a lot longer.
+switch macro name, target
+name label byte
+	jmp short target
+endm
+
+; Changes al. If the zero flag is set, the switch will jump.
+setswitch macro name
+	local jumps
+	mov al, OPCODE_JMP
+	jz jumps
+	mov al, OPCODE_SKIP
+jumps:
+	mov cs:name, al
+endm
+
+; The same for a near jump that always jumps, but to different places.
+; It's the number of bytes from the end of the jump.
+setjump macro name, target
+	mov word ptr cs:[name+1], offset target - offset name - 3
 endm
 
 
@@ -1143,16 +1190,49 @@ endif
 	call R_LoadColorMap_
 	mov seg_colormap, ax
 
+	; What is the same for all columns is put in the code
+	cmp seg_markceiling, 0
+	setswitch switch_ceiling
+	cmp seg_markfloor, 0
+	setswitch switch_floor
+	mov ax, seg_stopx2
+	mov word ptr cs:[stop_x2-2], ax
+
 	cmp seg_textured, 0
 	jne init_textured
-	jmp seg_column
+	setjump jump_textured, tiers
+	jmp init_no_mid
 init_textured:
+	setjump jump_textured, texture_column
 	setstep _rw_scalestep, scalestep
 
+	; rw_distance is seldom negative
+	mov ax, _rw_distance
+	xor ax, cs:tangent_sign
+	jns tangent_sign_ok
+	xor cs:tangent_sign, ax
+	cmp _rw_distance, 0
+	mov al, OPCODE_JMP
+	jl tangent_negative
+	mov al, OPCODE_SKIP
+tangent_negative:
+	mov cs:switch_tangent_1, al
+	mov cs:switch_tangent_2, al
+	mov cs:switch_tangent_steep, al
+tangent_sign_ok:
+
 	cmp _midtexture, 0
-	je init_top
+	je init_no_mid
 	settier midtier, _texmidtexture, _midtexture, _rw_midtexturemid
+	mov cs:switch_mid, OPCODE_SKIP
 	jmp seg_column
+
+init_no_mid:
+	mov cs:switch_mid, OPCODE_JMP
+	mov ax, offset top_done - offset jump_top - 3
+	cmp seg_markceiling, 0
+	je init_top
+	mov ax, offset no_top - offset jump_top - 3
 init_top:
 	cmp _toptexture, 0
 	jne init_toptier
@@ -1160,16 +1240,36 @@ init_top:
 init_toptier:
 	settier toptier, _textoptexture, _toptexture, _rw_toptexturemid
 	setstep _pixhighstep, pixhighstep
+	mov ax, offset top_tier - offset jump_top - 3
 init_bottom:
+	mov word ptr cs:[jump_top+1], ax
+
+	mov ax, offset bottom_done - offset jump_bottom - 3
+	cmp seg_markfloor, 0
+	je init_no_bottom
+	mov ax, offset no_bottom - offset jump_bottom - 3
+init_no_bottom:
 	cmp _bottomtexture, 0
 	jne init_bottomtier
-	jmp seg_column
+	jmp init_marks
 init_bottomtier:
 	settier bottomtier, _texbottomtexture, _bottomtexture, _rw_bottomtexturemid
 	setstep _pixlowstep, pixlowstep
 	mov ax, 0ffffh				; round up
 	add _pixlow, ax
 	adc _pixlow+2, 0
+	mov ax, offset bottom_tier - offset jump_bottom - 3
+init_marks:
+	mov word ptr cs:[jump_bottom+1], ax
+
+	cmp seg_marks, 0
+	setswitch switch_marks
+	cmp _maskedtexture, 1		; sets the carry flag if there's none
+	mov al, OPCODE_JMP
+	jnc init_masked
+	mov al, OPCODE_SKIP
+init_masked:
+	mov cs:switch_masked, al
 
 	; si = ceilingclip, di = floorclip, cx = yl, dx = yh
 seg_column:
@@ -1186,8 +1286,7 @@ seg_column:
 	mov cx, ax
 yl_ok:
 
-	cmp seg_markceiling, 0
-	je ceiling_done
+	switch switch_ceiling, ceiling_done
 	mov bx, cx
 	cmp bx, di
 	jle ceiling_clipped
@@ -1218,8 +1317,7 @@ ceiling_done:
 	mov dx, ax
 yh_ok:
 
-	cmp seg_markfloor, 0
-	je floor_done
+	switch switch_floor, floor_done
 	mov bx, dx
 	cmp bx, si
 	jge floor_clipped
@@ -1233,12 +1331,10 @@ floor_clipped:
 	flatcolumn seg_floor, floor_pend
 floor_done:
 
-	cmp seg_textured, 0
-	jne texture_column
-	jmp tiers
+jump_textured label byte
+	jmp near ptr tiers			; or texture_column
 
 	; seg_texcol = rw_offset + or - ((rw_distance * finetangent(angle)) >> FRACBITS)
-	; rw_distance is seldom negative
 texture_column:
 	mov bp, dx
 	mov bx, seg_x2
@@ -1254,29 +1350,19 @@ texture_column:
 	shl bx, 1
 	mov ax, [bx+_finetangentTable_part_3+2*2047]
 	mul _rw_distance
-	cmp _rw_distance, 0
-	jge tangent_1_ok
-	sub dx, [bx+_finetangentTable_part_3+2*2047]
+	switch switch_tangent_1, tangent_1_negative
 tangent_1_ok:
 	add dx, _rw_offset
 	mov seg_texcol, dx
 	jmp short scale_column
 
-tangent_right:
-	cmp bx, 3072
-	jge tangent_3
+tangent_1_negative:
+	sub dx, [bx+_finetangentTable_part_3+2*2047]
+	jmp tangent_1_ok
 
-	shl bx, 1					; 2048 <= angle < 3072
-	mov ax, [bx+_finetangentTable_part_3-2*2048]
-	mul _rw_distance
-	cmp _rw_distance, 0
-	jge tangent_2_ok
+tangent_2_negative:
 	sub dx, [bx+_finetangentTable_part_3-2*2048]
-tangent_2_ok:
-	mov ax, _rw_offset
-	sub ax, dx
-	mov seg_texcol, ax
-	jmp short scale_column
+	jmp tangent_2_ok
 
 tangent_0:						; 0 <= angle < 1024
 	neg bx
@@ -1292,16 +1378,51 @@ tangent_3:						; 3072 <= angle < 4096
 	mov ax, _rw_offset
 	sub ax, dx
 	mov seg_texcol, ax
+	jmp short scale_column
+
+tangent_right:
+	cmp bx, 3072
+	jge tangent_3
+
+	shl bx, 1					; 2048 <= angle < 3072
+	mov ax, [bx+_finetangentTable_part_3-2*2048]
+	mul _rw_distance
+	switch switch_tangent_2, tangent_2_negative
+tangent_2_ok:
+	mov ax, _rw_offset
+	sub ax, dx
+	mov seg_texcol, ax
 
 	; seg_fracstep = FixedReciprocal(rw_scale) >> COLEXTRABITS
+	; That's 0xffffffff / rw_scale / 128 = 0x01ffffff / rw_scale.
 scale_column:
-	push cx
 	mov bx, _rw_scale
-	mov dx, _rw_scale+2
+	cmp _rw_scale+2, 0
+	jne scale_big
+	mov dx, 01ffh
+	cmp bx, dx
+	jbe scale_tiny				; the result doesn't fit in 16 bits
 	mov ax, 0ffffh
-	test dx, dx
-	jnz scale_big
+	div bx
 
+scale_done:
+	mov seg_fracstep, ax
+	mov dx, bp
+	addstep _rw_scale, scalestep
+
+	; draw the wall tiers
+	switch switch_mid, tiers
+	mov bx, offset DGROUP:midtier
+	call drawtier
+	mov si, VIEWHEIGHT
+	mov di, -1
+	jmp column_end
+
+	; Only the lowest 16 bits
+scale_tiny:
+	push cx
+	mov ax, 0ffffh
+	xor dx, dx
 	div bx
 	mov cx, ax
 	mov ax, 0ffffh
@@ -1310,15 +1431,18 @@ scale_column:
 	rcl cx, 1
 	mov al, ah
 	mov ah, cl
-	jmp short scale_done
+	pop cx
+	jmp scale_done
 
 	; see FixedReciprocalBig in m_fixwc.asm
 scale_big:
+	push cx
 	push si
 	push di
-	mov cx, dx
-	mov di, dx
+	mov cx, _rw_scale+2
+	mov di, cx
 	mov si, bx
+	mov ax, 0ffffh
 	mov dx, ax
 scale_shift:
 	shr dx, 1
@@ -1339,27 +1463,15 @@ scale_shift:
 	shr ax, 7
 	pop di
 	pop si
-
-scale_done:
-	mov seg_fracstep, ax
 	pop cx
-	mov dx, bp
-	addstep _rw_scale, scalestep
-
-	; draw the wall tiers
-	cmp _midtexture, 0
-	je tiers
-	mov bx, offset DGROUP:midtier
-	call drawtier
-	mov si, VIEWHEIGHT
-	mov di, -1
-	jmp column_end
+	jmp scale_done
 
 	; two sided line
 tiers:
-	cmp _toptexture, 0
-	je no_top
+jump_top label byte
+	jmp near ptr top_done		; or no_top, or top_tier
 
+top_tier:
 	mov ax, _pixhigh+2
 	addstep _pixhigh, pixhighstep
 	cmp ax, di
@@ -1383,15 +1495,14 @@ top_clipped:
 	jmp short top_done
 
 no_top:
-	cmp seg_markceiling, 0
-	je top_done
 	mov si, cx
 	dec si
 top_done:
 
-	cmp _bottomtexture, 0
-	je no_bottom
+jump_bottom label byte
+	jmp near ptr bottom_done	; or no_bottom, or bottom_tier
 
+bottom_tier:
 	mov ax, _pixlow+2
 	addstep _pixlow, pixlowstep
 	cmp ax, si
@@ -1412,32 +1523,32 @@ bottom_clipped:
 	pop si
 	jmp short bottom_done
 
+	; save the texture column for backdrawing of masked mid texture
+save_texcol:
+	mov bx, _maskedtexturecol
+	add bx, seg_x2
+	mov ax, seg_texcol
+	mov [bx], ax
+	jmp column_end
+
 no_bottom:
-	cmp seg_markfloor, 0
-	je bottom_done
 	mov di, dx
 	inc di
 bottom_done:
 
 	; is there nothing left to see through this column?
-	cmp seg_marks, 0
-	je not_solid
+	switch switch_marks, not_solid
 	lea ax, [si+1]
 	cmp di, ax
 	jg not_solid
 	mov bx, seg_x2
 	shr bx, 1
 	mov [bx+_solidcol], 1
+	dec _opencolumns
 	mov _didsolidcol, 1
 not_solid:
 
-	; save the texture column for backdrawing of masked mid texture
-	cmp _maskedtexture, 0
-	je column_end
-	mov bx, _maskedtexturecol
-	add bx, seg_x2
-	mov ax, seg_texcol
-	mov [bx], ax
+	switch switch_masked, save_texcol
 
 column_end:
 	mov bx, seg_x2
@@ -1481,13 +1592,16 @@ else
 endif
 	add bx, 2
 	mov seg_x2, bx
-	cmp bx, seg_stopx2
+	cmp bx, 1234h				; seg_stopx2
+stop_x2 label near
 	jge seg_end
 	jmp seg_column
 
 seg_end:
 	ret
 renderloop endp
+
+tangent_sign	dw 8000h	; its sign is the one of rw_distance the last time
 
 
 ; dx = (rw_distance * finetangentTable_part_4[bx]) >> FRACBITS
@@ -1499,13 +1613,14 @@ tangent_steep proc near
 	push ax
 	mov ax, [bx+_finetangentTable_part_4]
 	mul _rw_distance
-	cmp _rw_distance, 0
-	jge tangent_steep_ok
-	sub dx, [bx+_finetangentTable_part_4]
+	switch switch_tangent_steep, tangent_steep_negative
 tangent_steep_ok:
 	pop ax
 	add dx, ax
 	ret
+tangent_steep_negative:
+	sub dx, [bx+_finetangentTable_part_4]
+	jmp tangent_steep_ok
 tangent_steep endp
 
 
@@ -1527,7 +1642,7 @@ tier_visible:
 	and ax, [bx].tier_mask
 	cmp [bx].tier_kind, KIND_PATCHES
 	je tier_patches
-	ja tier_c
+	ja tier_overlapped
 	mov si, [bx].tier_lump
 
 	; ax = column of the patch, si = offset of the patch's pointer in lumpcache
@@ -1548,7 +1663,9 @@ tier_patch:
 	mov si, es:[si+PATCH_COLUMNOFS]
 	add si, 3
 
+	; es:si = source
 	; put a RET after the last row
+tier_draw:
 	mov di, dx
 	shl di, 1
 	mov di, cs:[di+textable+2]
@@ -1609,6 +1726,34 @@ tier_found:
 	shl si, 2
 	add si, _lumpcache
 	jmp tier_patch
+
+	; overlapping patches: is the column in the cache?
+	; The same as FindColumnCacheItem in r_draw.c.
+tier_overlapped:
+	and al, 0fch
+	mov si, ax
+	shr si, 2
+	xor si, [bx].tier_lump
+	or ah, byte ptr [bx].tier_num
+	mov di, MAX_CACHE_TRIES
+tier_try:
+	and si, MAX_CACHE_ENTRIES - 1
+	shl si, 1
+	cmp ax, [si+_columnCacheEntries]
+	je tier_cached
+	cmp word ptr [si+_columnCacheEntries], 0
+	je tier_c
+	shr si, 1
+	add si, CACHE_STEP
+	dec di
+	jnz tier_try
+	jmp short tier_c
+tier_cached:
+	shl si, 6					; 128 bytes per column
+	add si, offset _columnCache
+	mov ax, seg _columnCache
+	mov es, ax
+	jmp tier_draw
 
 	; let C load or compose it
 tier_c:
@@ -1707,6 +1852,148 @@ loadtexture macro sidetexture, texture, texptr
 	mov texptr, ax
 	mov texptr+2, dx
 endm
+
+
+; const uint8_t* R_LoadColorMap(int16_t lightlevel)
+; It does the same as the C version in r_draw.c.
+;
+; input:
+;   ax = lightlevel
+;
+; output:
+;   ax
+
+	public R_LoadColorMap_
+R_LoadColorMap_ proc far
+	cmp _fixedcolormap, 0
+	jne colormap_fixed
+	push bx
+	push dx
+	push es
+
+	; horizontal walls are darker, vertical ones are lighter
+	les bx, dword ptr _curline
+	mov dx, es
+	or dx, bx
+	jz colormap_light
+	mov dx, es:[bx+SEG_Y1]
+	cmp dx, es:[bx+SEG_V2_Y]
+	je colormap_darker
+	mov dx, es:[bx+SEG_X1]
+	cmp dx, es:[bx+SEG_V2_X]
+	jne colormap_light
+	add ax, 32
+colormap_darker:
+	sub ax, 16
+colormap_light:
+
+	; ((256 - lightlevel) >> 2) - 24, 0 <= ax < 32
+	mov dx, _extralight
+	add dx, __g_gamma
+	shl dx, 4
+	add ax, dx
+	neg ax
+	add ax, 256 - 4 * 24
+	jns colormap_not_brightest
+	xor ax, ax
+colormap_not_brightest:
+	shr ax, 2
+	cmp ax, 31
+	jbe colormap_not_darkest
+	mov ax, 31
+colormap_not_darkest:
+
+	; one color map for two light levels
+ifdef TANDY2000
+	shr ax, 1
+	imul ax, ax, 6 * 256
+	add ax, offset _colormaps
+else
+	and al, 1eh
+	mov ah, al
+	xor al, al
+	add ax, offset DGROUP:_fullcolormap
+endif
+	pop es
+	pop dx
+	pop bx
+	ret
+
+colormap_fixed:
+	mov ax, _fixedcolormap
+	ret
+R_LoadColorMap_ endp
+
+
+; void R_ClipWallSegment(int16_t first, int16_t last, const boolean solid)
+; Draws a wall in the columns that aren't solid. It does the same as the C version
+; in r_draw.c.
+;
+; input:
+;   ax = first
+;   dx = last + 1
+;   bl = solid
+
+	public R_ClipWallSegment_
+R_ClipWallSegment_ proc far
+	push cx
+	push si
+	push di
+	push es
+	push ss
+	pop es
+	cld
+	mov si, dx
+	add si, offset DGROUP:_solidcol		; the end
+	mov di, ax
+	add di, offset DGROUP:_solidcol
+
+	; find a column that isn't solid
+clip_range:
+	mov cx, si
+	sub cx, di
+	jle clip_end
+	xor al, al
+	repne scasb
+	jne clip_end
+	dec di						; first column
+
+	; how many are there?
+	mov cx, si
+	sub cx, di
+	mov dx, di
+	repe scasb
+	je clip_last
+	dec di
+clip_last:
+	push di
+	mov cx, dx
+	mov ax, dx
+	mov dx, di
+	sub dx, offset DGROUP:_solidcol + 1
+	sub ax, offset DGROUP:_solidcol
+	push _opencolumns			; R_StoreWallRange can change it
+	call R_StoreWallRange_		; keeps bx, cx, si, di and es
+	pop ax
+	test bl, bl
+	jz clip_not_solid
+	xchg cx, di
+	sub cx, di
+	sub ax, cx
+	mov _opencolumns, ax
+	mov al, 1
+	rep stosb
+clip_not_solid:
+	pop di
+	jmp clip_range
+
+clip_end:
+	pop es
+	pop di
+	pop si
+	pop cx
+	ret
+R_ClipWallSegment_ endp
 
 
 ; static void R_StoreWallRange(const int16_t start, const int16_t stop)
@@ -2499,6 +2786,9 @@ endm
 
 _DATA segment
 back_product	dd ?
+vertex_x		dw 0		; the last second vertex, relative to the view point
+vertex_y		dw 0
+vertex_angle	dw 0		; and its angle
 _DATA ends
 
 	public R_AddLine_
@@ -2524,7 +2814,9 @@ R_AddLine_ proc far
 	sub bx, ax
 	sub di, ax
 
-	; is x1 * y2 - y1 * x2 < FRACUNIT ?
+	; The line can only be seen from its front, and then x1 * y2 - y1 * x2 < 0.
+	; The angles aren't exact, so near 180 degrees they have to decide. That's
+	; only possible if x1 and x2 and also y1 and y2 have different signs.
 	mov ax, bx
 	imul bp
 	mov word ptr back_product, ax
@@ -2533,18 +2825,39 @@ R_AddLine_ proc far
 	imul di
 	sub ax, word ptr back_product
 	sbb dx, word ptr back_product+2
-	dec dx
 	js addline_front
+	jnz addline_back
+	test ax, ax
+	jz addline_front
+	mov ax, cx
+	xor ax, bp
+	jns addline_back
+	mov ax, bx
+	xor ax, di
+	js addline_front
+addline_back:
 	jmp addline_end
 
+	; Often the first vertex is the second one of the last line
 addline_front:
+	cmp cx, vertex_x
+	jne addline_vertex
+	cmp bx, vertex_y
+	jne addline_vertex
+	mov cx, vertex_angle
+	jmp short addline_angle2
+addline_vertex:
 	mov ax, cx
 	mov dx, bx
 	call pointtoangle
 	mov cx, ax					; cx = angle1
+addline_angle2:
+	mov vertex_x, bp
+	mov vertex_y, di
 	mov ax, bp
 	mov dx, di
 	call pointtoangle			; ax = angle2
+	mov vertex_angle, ax
 
 	mov bx, cx
 	sub bx, ax					; bx = span
@@ -3037,8 +3350,10 @@ R_ScaleFromGlobalAngle_ endp
 
 	public R_FindDrawSeg_
 R_FindDrawSeg_ proc far
-	jmp short drawseg_next
-drawseg_check:
+drawseg_next:
+	sub bx, DS_SIZE
+	cmp bx, offset DGROUP:__s_drawsegs
+	jb drawseg_none
 	cmp [bx+DS_X1], dx
 	jg drawseg_next
 	cmp [bx+DS_X2], ax
@@ -3046,13 +3361,11 @@ drawseg_check:
 	cmp byte ptr [bx+DS_SILHOUETTE], 0
 	jne drawseg_found
 	cmp word ptr [bx+DS_MASKEDTEXTURECOL], 0
-	jne drawseg_found
-drawseg_next:
-	sub bx, DS_SIZE
-	cmp bx, offset DGROUP:__s_drawsegs
-	jae drawseg_check
-	xor bx, bx
+	je drawseg_next
 drawseg_found:
+	ret
+drawseg_none:
+	xor bx, bx
 	ret
 R_FindDrawSeg_ endp
 
@@ -3173,6 +3486,9 @@ masked_base		dw ?		; texturemid >> COLEXTRABITS
 masked_step		dw ?
 masked_colormap	dw ?
 masked_dest		dw ?		; offset of the column in the back buffer
+sprite_x2		dw ?		; column * 2
+sprite_frac		dd ?		; column of the patch
+sprite_patch	dw ?		; segment of the patch
 _DATA ends
 
 	public R_DrawMaskedColumnSprite_
@@ -3196,6 +3512,119 @@ masked_init:
 	mov ax, ds:[bp+di]
 	inc ax
 	mov masked_yl, ax
+	mov al, OPCODE_JMP
+	call masked_scale
+	call masked_vars
+	call drawposts
+	pop bp
+	ret
+R_DrawMaskedColumnSprite_ endp
+
+
+; void R_DrawSpriteColumns(const draw_column_vars_t *dcvars, const patch_t __far* patch, fixed_t frac, fixed_t xiscale)
+; Draws the columns of a sprite, starting with column frac of the patch and ending
+; with the last one of the patch or of the view window.
+;
+; input:
+;   bx = dcvars
+;   es = patch, its offset is 0
+;   dx:ax = frac
+;   cx:di = xiscale
+
+	public R_DrawSpriteColumns_
+R_DrawSpriteColumns_ proc far
+	push bp
+
+	; A sprite can start just after the last column of the view
+	cmp word ptr [bx+DC_X], VIEWWINDOWWIDTH
+	jge sprite_end
+
+	mov sprite_patch, es
+	mov word ptr sprite_frac, ax
+	mov word ptr sprite_frac+2, dx
+	mov word ptr cs:[xiscale_lo-2], di
+	mov word ptr cs:[xiscale_hi-2], cx
+	mov ax, es:[PATCH_IMAGEWIDTH]
+	cmp dx, ax					; is there a column frac?
+	jae sprite_end
+	mov word ptr cs:[sprite_width-2], ax
+	mov ax, [bx+DC_X]
+	shl ax, 1
+	mov sprite_x2, ax
+
+	cmp _spryscale+2, 1			; sets the carry flag if it's 0
+	mov al, OPCODE_JMP
+	jnc sprite_bigscale
+	mov al, OPCODE_SKIP
+sprite_bigscale:
+	call masked_scale
+	call masked_vars
+
+sprite_column:
+	; is something of this column visible?
+	mov bx, sprite_x2
+	mov si, _mfloorclip
+	mov ax, [bx+si]
+	dec ax
+	mov si, _mceilingclip
+	mov dx, [bx+si]
+	inc dx
+	cmp dx, ax
+	jg sprite_next
+	mov masked_yh, ax
+	mov masked_yl, dx
+
+	mov es, sprite_patch
+	mov si, word ptr sprite_frac+2
+	shl si, 2
+	mov si, es:[si+PATCH_COLUMNOFS]
+	cmp byte ptr es:[si], 0ffh
+	je sprite_next
+	shr bx, 1
+	columnoffset bx
+	mov masked_dest, bx
+	call drawposts
+
+sprite_next:
+	mov ax, word ptr sprite_frac
+	mov dx, word ptr sprite_frac+2
+	add ax, 1234h
+xiscale_lo label near
+	adc dx, 1234h
+xiscale_hi label near
+	cmp dx, 1234h
+sprite_width label near
+	jae sprite_end				; also if it's negative
+	mov word ptr sprite_frac, ax
+	mov word ptr sprite_frac+2, dx
+	mov ax, sprite_x2
+	add ax, 2
+	mov sprite_x2, ax
+	cmp ax, VIEWWINDOWWIDTH * 2
+	jb sprite_column
+
+sprite_end:
+	pop bp
+	ret
+R_DrawSpriteColumns_ endp
+
+
+; Does drawposts have to look at the high word of spryscale? al = OPCODE_JMP or
+; OPCODE_SKIP
+masked_scale proc near
+	mov cs:switch_bigscale_1, al
+	mov cs:switch_bigscale_2, al
+	ret
+masked_scale endp
+
+
+; Copies what drawposts needs from dcvars.
+;
+; input:
+;   bx = dcvars
+;
+; Changes ax and dx.
+masked_vars proc near
 	mov ax, [bx+DC_FRACSTEP]
 	mov masked_step, ax
 	mov ax, [bx+DC_COLORMAP]
@@ -3207,7 +3636,31 @@ masked_init:
 	mov dl, dh
 	mov dh, al
 	mov masked_base, dx
+	ret
+masked_vars endp
 
+
+; Parts of drawposts for a scale of at least 1
+masked_bigscale_1:
+	mov ax, bx
+	mul _spryscale+2
+	add di, ax
+	jmp masked_topscreen
+
+masked_bigscale_2:
+	mul _spryscale+2
+	add bx, ax
+	jmp masked_bottomscreen
+
+
+; Draws the posts of a column, at least one.
+;
+; input:
+;   es:si = column
+;   masked_yh, masked_yl, masked_dest and what masked_vars and masked_scale set
+;
+; Changes all registers but ds and ss.
+drawposts proc near
 masked_post:
 	; di:cx = topscreen = sprtopscreen + spryscale * topdelta
 	mov al, es:[si]
@@ -3216,9 +3669,8 @@ masked_post:
 	mul _spryscale
 	mov cx, ax
 	mov di, dx
-	mov ax, bx
-	mul _spryscale+2
-	add di, ax
+	switch switch_bigscale_1, masked_bigscale_1
+masked_topscreen:
 	add cx, _sprtopscreen
 	adc di, _sprtopscreen+2
 
@@ -3229,8 +3681,8 @@ masked_post:
 	mul _spryscale
 	mov bx, dx
 	xchg ax, bp
-	mul _spryscale+2
-	add bx, ax
+	switch switch_bigscale_2, masked_bigscale_2
+masked_bottomscreen:
 	add bp, cx
 	adc bx, di
 	sub bp, 1
@@ -3250,8 +3702,6 @@ masked_yh_ok:
 masked_yl_ok:
 	cmp di, bx
 	jg masked_next
-	cmp bx, VIEWHEIGHT
-	jge masked_next
 
 	; put a RET after the last row
 	shl bx, 1
@@ -3306,9 +3756,8 @@ masked_next:
 	jmp masked_post
 
 masked_end:
-	pop bp
 	ret
-R_DrawMaskedColumnSprite_ endp
+drawposts endp
 
 
 ; void R_DrawFuzzColumn(const draw_column_vars_t *dcvars)

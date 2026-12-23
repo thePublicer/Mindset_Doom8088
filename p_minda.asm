@@ -16,7 +16,8 @@
 ;
 ; The slowest parts of the game logic for the Mindset and the Tandy 2000, for
 ; Open Watcom's assembler: running the thinkers, finding the subsector of a
-; point, linking things, collision detection and line of sight.
+; point, linking things, collision detection and line of sight. It also has the
+; part of the renderer that walks through the BSP tree.
 ;
 ; These give exactly the same results as the C code, else demos go out of sync.
 ; Lines and nodes have integer coordinates. So instead of comparing 32 bit
@@ -92,11 +93,21 @@ NODE_X			equ 0
 NODE_Y			equ 2
 NODE_DX			equ 4
 NODE_DY			equ 6
+NODE_BBOX		equ 8
 NODE_CHILDREN	equ 24
 NODE_SIZE		equ 28
 
 ; sector_t
+SECTOR_FLOOR	equ 0
+SECTOR_CEILING	equ 4
+SECTOR_VALIDCOUNT equ 20
 SECTOR_THINGLIST equ 22
+SECTOR_FLOORPIC	equ 44
+SECTOR_CEILINGPIC equ 46
+SECTOR_LIGHT	equ 48
+
+SKYFLATNUM		equ -2
+NUKAGE			equ -3		; animated, see r_plane.c
 
 ; subsector_t
 SUB_NUMLINES	equ 4
@@ -139,6 +150,19 @@ _DATA segment word public 'DATA'
 	extrn _nodes:word
 	extrn _numnodes:word
 	extrn _validcount:word
+	extrn _viewx:word
+	extrn _viewy:word
+	extrn _viewz:word
+	extrn _viewcos:word
+	extrn _viewsin:word
+	extrn _opencolumns:word
+	extrn _frontsector:word
+	extrn _curline:word
+	extrn _floorplane_color:word
+	extrn _ceilingplane_color:word
+
+	; r_plane.c
+	extrn _nukage:word
 
 	; p_map.c
 	extrn __g_tmbbox:word
@@ -181,6 +205,12 @@ sight_endy		dw ?
 sight_seg		dw ?
 sight_axis		db ?		; is the trace horizontal or vertical?
 				db ?
+
+; for R_RenderBSPNode
+view_cos		dw ?		; viewcos / 4
+view_sin		dw ?		; viewsin / 4
+last_light	dw ?		; light level of the last sector
+last_colormap	dw ?		; and its color map
 _DATA ends
 
 	extrn P_MobjThinker_:far
@@ -189,6 +219,11 @@ _DATA ends
 	extrn P_IsLineCrossingTrace_:far
 	extrn P_CrossSightLine_:far
 	extrn P_CreateSecNodeList_:far
+	extrn R_CheckBBox_:far
+	extrn R_AddLine_:far
+	extrn R_ProjectSprite_:far
+	extrn R_LoadColorMap_:far
+	extrn R_LoadSkyPatch_:far
 
 PMINDA_TEXT segment word public 'CODE'
 	assume cs:PMINDA_TEXT, ds:DGROUP, ss:DGROUP
@@ -651,6 +686,333 @@ pis_trivial:
 	xor ax, ax
 	jmp pis_end
 R_PointInSubsector_ endp
+
+
+;
+; void R_RenderBSPNode(int16_t bspnum)
+;
+; Renders all subsectors below a node. It does the same as the C version in
+; r_draw.c, but it stops when all columns are solid, because then there's
+; nothing left to see.
+;
+; input:
+;   ax = bspnum
+;
+	public R_RenderBSPNode_
+R_RenderBSPNode_ proc far
+	push bx
+	push cx
+	push dx
+	push si
+	push di
+	push es
+
+	mov dx, _viewcos+2
+	mov bx, _viewcos
+	sar dx, 1
+	rcr bx, 1
+	sar dx, 1
+	rcr bx, 1
+	mov view_cos, bx
+	mov dx, _viewsin+2
+	mov bx, _viewsin
+	sar dx, 1
+	rcr bx, 1
+	sar dx, 1
+	rcr bx, 1
+	mov view_sin, bx
+	mov last_light, 8000h		; none
+
+	call bspnode
+
+	pop es
+	pop di
+	pop si
+	pop dx
+	pop cx
+	pop bx
+	ret
+R_RenderBSPNode_ endp
+
+
+; ax = node or subsector, changes all registers but bp, ds and ss
+bspnode proc near
+	test ax, ax
+	jns bsp_node
+	jmp drawsubsector
+
+	; at which side is the view point? See R_PointInSubsector.
+bsp_node:
+	imul bx, ax, NODE_SIZE
+	add bx, _nodes
+	mov es, _nodes+2
+	mov cx, es:[bx+NODE_DX]
+	mov dx, es:[bx+NODE_DY]
+	jcxz bsp_vertical
+	mov di, _viewy+2
+	test dx, dx
+	jz bsp_horizontal
+	sub di, es:[bx+NODE_Y]
+	mov si, _viewx+2
+	sub si, es:[bx+NODE_X]
+
+	mov ax, dx
+	xor ax, si
+	mov dx, ax				; the side is dy ^ x < 0
+	xor ax, cx
+	xor ax, di
+	js bsp_signs
+
+	mov dx, es:[bx+NODE_DY]
+	mov al, byte ptr _viewx+1
+	mov ah, byte ptr _viewy+1
+	push bx
+	call crossproduct
+	pop bx
+	jl bsp_front
+
+bsp_back:
+	mov ax, es:[bx+NODE_CHILDREN+2]
+	push word ptr es:[bx+NODE_CHILDREN]
+	add bx, NODE_BBOX
+	jmp short bsp_children
+
+bsp_vertical:
+	mov ax, _viewx+2
+	cmp ax, es:[bx+NODE_X]
+	jle bsp_left
+	neg dx
+bsp_left:
+	test dx, dx				; the side is dy > 0 at the left, dy < 0 at the right
+	jg bsp_back
+	jmp short bsp_front
+
+bsp_horizontal:
+	cmp di, es:[bx+NODE_Y]
+	jle bsp_below
+	neg cx
+bsp_below:
+	test cx, cx				; the side is dx < 0 below, dx > 0 above
+	jl bsp_back
+	jmp short bsp_front
+
+bsp_signs:
+	test dx, dx
+	js bsp_back
+bsp_front:
+	mov ax, es:[bx+NODE_CHILDREN]
+	push word ptr es:[bx+NODE_CHILDREN+2]
+	add bx, NODE_BBOX+8
+
+	; ax = child at the side of the view point, bx = bounding box of the other one
+bsp_children:
+	push bx
+	call bspnode
+	pop ax
+	pop cx
+	cmp _opencolumns, 0
+	je bsp_return
+	mov dx, _nodes+2
+	call R_CheckBBox_			; keeps cx
+	test al, al
+	mov ax, cx
+	jz bsp_return
+	jmp bspnode
+bsp_return:
+	ret
+bspnode endp
+
+
+; The color of a floor or a ceiling
+;
+; input:
+;   si = floorpic or ceilingpic
+;   di = color map
+;
+; output:
+;   ax, changes si
+planecolor macro
+	local not_nukage
+	cmp si, NUKAGE
+	jne not_nukage
+	mov si, _nukage
+not_nukage:
+	add si, di
+ifdef TANDY2000
+	mov ax, si					; a color is several bytes
+else
+	mov al, [si]
+	xor ah, ah
+endif
+endm
+
+
+; The same as R_Subsector in r_draw.c.
+; ax = subsector + 8000h, changes all registers but bp, ds and ss
+drawsubsector proc near
+	inc ax
+	jz sub_offset				; -1 is subsector 0
+	dec ax
+	shl ax, SUB_SHIFT
+sub_offset:
+	mov bx, ax
+	add bx, __g_subsectors
+	mov es, __g_subsectors+2
+	mov cx, es:[bx+SUB_NUMLINES]
+	imul ax, word ptr es:[bx+SUB_FIRSTLINE], SEG_SIZE
+	add ax, __g_segs
+	push cx
+	push ax
+	les bx, es:[bx]
+	mov _frontsector, bx
+	mov _frontsector+2, es
+
+	mov ax, es:[bx+SECTOR_LIGHT]
+	cmp ax, last_light
+	je sub_light_done
+	mov last_light, ax
+	call R_LoadColorMap_
+	mov last_colormap, ax
+	les bx, dword ptr _frontsector
+sub_light_done:
+	mov di, last_colormap
+
+	; is the floor below the view point?
+	mov ax, es:[bx+SECTOR_FLOOR+2]
+	cmp ax, _viewz+2
+	jl sub_floor
+	jg sub_no_floor
+	mov ax, es:[bx+SECTOR_FLOOR]
+	cmp ax, _viewz
+	jb sub_floor
+sub_no_floor:
+	mov ax, -1
+	jmp short sub_floor_done
+sub_floor:
+	mov si, es:[bx+SECTOR_FLOORPIC]
+	planecolor
+sub_floor_done:
+	mov _floorplane_color, ax
+
+	; is the ceiling above it?
+	mov si, es:[bx+SECTOR_CEILINGPIC]
+	cmp si, SKYFLATNUM
+	je sub_sky
+	mov ax, es:[bx+SECTOR_CEILING+2]
+	cmp ax, _viewz+2
+	jg sub_ceiling
+	jl sub_no_ceiling
+	mov ax, es:[bx+SECTOR_CEILING]
+	cmp ax, _viewz
+	ja sub_ceiling
+sub_no_ceiling:
+	mov ax, -1
+	jmp short sub_ceiling_done
+sub_sky:
+	call R_LoadSkyPatch_
+	les bx, dword ptr _frontsector
+	mov ax, SKYFLATNUM
+	jmp short sub_ceiling_done
+sub_ceiling:
+	planecolor
+sub_ceiling_done:
+	mov _ceilingplane_color, ax
+
+	; Add the things of the sector, but only once
+	mov ax, _validcount
+	cmp ax, es:[bx+SECTOR_VALIDCOUNT]
+	je sub_things_done
+	mov es:[bx+SECTOR_VALIDCOUNT], ax
+	les bx, es:[bx+SECTOR_THINGLIST]
+	mov ax, es
+	or ax, bx
+	jz sub_things_done
+	push bp
+	call addthings
+	pop bp
+sub_things_done:
+
+	pop si
+	pop cx
+	jcxz sub_end
+sub_line:
+	mov ax, si
+	mov dx, __g_segs+2
+	call R_AddLine_				; keeps cx and si
+	cmp _opencolumns, 0
+	je sub_end
+	add si, SEG_SIZE
+	dec cx
+	jnz sub_line
+sub_end:
+	; R_LoadColorMap uses it if it isn't NULL
+	xor ax, ax
+	mov _curline, ax
+	mov _curline+2, ax
+	ret
+drawsubsector endp
+
+
+; Calls R_ProjectSprite for the things of a sector, except for most of those that
+; it would reject because they're out of view. They're found with 16 bit numbers.
+; Those are less than 6 units off. The high words of tz and tx are in units of 4.
+;
+; input:
+;   es:bx = first thing
+;
+; Changes all registers but ds and ss.
+addthings proc near
+	mov di, es:[bx+MOBJ_X+2]
+	sub di, _viewx+2
+	mov bp, es:[bx+MOBJ_Y+2]
+	sub bp, _viewy+2
+
+	; tz = x * cos + y * sin, too near if < 4, too far if > 1280
+	mov ax, di
+	imul view_cos
+	mov si, ax
+	mov cx, dx
+	mov ax, bp
+	imul view_sin
+	add si, ax
+	adc cx, dx
+	cmp cx, -2
+	jle thing_next
+	cmp cx, 322
+	jge thing_next
+
+	; tx = x * sin - y * cos, out of view if |tx| > tz + 128
+	mov ax, di
+	imul view_sin
+	mov si, ax
+	mov di, dx
+	mov ax, bp
+	imul view_cos
+	sub si, ax
+	sbb di, dx
+	jns thing_positive
+	not di
+thing_positive:
+	add cx, 37
+	cmp di, cx
+	jge thing_next
+
+	push es
+	push bx
+	mov ax, bx
+	mov dx, es
+	mov bx, last_light
+	call R_ProjectSprite_
+	pop bx
+	pop es
+
+thing_next:
+	les bx, es:[bx+MOBJ_SNEXT]
+	mov ax, es
+	or ax, bx
+	jnz addthings
+	ret
+addthings endp
 
 
 ;

@@ -443,7 +443,7 @@ const mapnode_t __far* nodes;
 
 #if defined FLAT_SPAN
 WALL_STATIC fixed_t  viewx, viewy, viewz;
-static fixed_t  viewcos, viewsin;
+WALL_STATIC fixed_t  viewcos, viewsin;
 #else
 fixed_t  viewx, viewy, viewz;
 fixed_t  viewcos, viewsin;
@@ -453,6 +453,9 @@ angle_t  viewangle;
 WALL_STATIC angle16_t viewangle16;
 
 WALL_STATIC byte solidcol[VIEWWINDOWWIDTH];
+#if defined MACHINE_80186
+int16_t opencolumns;			// number of columns that aren't solid
+#endif
 
 WALL_STATIC const seg_t     __far* curline;
 #if !defined MACHINE_80186
@@ -505,7 +508,7 @@ const uint8_t fullcolormap[COLORMAP_SIZE * NUM_COLORMAPS];
 #endif
 const uint8_t* fixedcolormap;
 
-static int16_t extralight;                           // bumped light from gun blasts
+WALL_STATIC int16_t extralight;                           // bumped light from gun blasts
 
 
 SPRITE_STATIC int16_t   *mfloorclip;   // dropoff overflow
@@ -1011,6 +1014,8 @@ static CONSTFUNC int16_t R_PointToDist(int16_t x, int16_t y)
 #define NUMCOLORMAPS 32
 
 
+#if !defined MACHINE_80186
+// The version for the Mindset and the Tandy 2000 is in i_vminda.asm
 const uint8_t* R_LoadColorMap(int16_t lightlevel)
 {
     if (fixedcolormap)
@@ -1037,6 +1042,7 @@ const uint8_t* R_LoadColorMap(int16_t lightlevel)
         return fullcolormap + COLORMAP_OFFSET(cm);
     }
 }
+#endif
 
 
 //
@@ -1054,6 +1060,13 @@ void R_DrawMaskedColumnSprite(const draw_column_vars_t *dcvars, const column_t _
 #pragma aux R_DrawMaskedColumnSprite	\
 	parm [bx] [es si]					\
 	modify exact [ax bx cx dx si di]
+
+// Also there. Draws the columns of a sprite that isn't a shadow, starting with
+// column frac of the patch at dcvars->x. The offset of patch must be 0.
+void R_DrawSpriteColumns(const draw_column_vars_t *dcvars, const patch_t __far* patch, fixed_t frac, fixed_t xiscale);
+#pragma aux R_DrawSpriteColumns	\
+	parm [bx] [es si] [dx ax] [cx di]	\
+	modify exact [ax bx cx dx si di es]
 #endif
 
 static void R_DrawMaskedColumn(R_DrawColumn_f colfunc, draw_column_vars_t *dcvars, const column_t __far* column)
@@ -1147,15 +1160,19 @@ static void R_DrawVisSprite(const vissprite_t *vis)
 {
     fixed_t  frac;
 
+#if !defined MACHINE_80186
     R_DrawColumn_f colfunc = R_DrawColumnSprite;
+#endif
     draw_column_vars_t dcvars;
     dcvars.colormap = vis->colormap;
 
     // killough 4/11/98: rearrange and handle translucent sprites
     // mixed with translucent/non-translucenct 2s normals
 
+#if !defined MACHINE_80186
     if (!dcvars.colormap)   // NULL colormap = shadow draw
         colfunc = R_DrawFuzzColumn;    // killough 3/14/98
+#endif
 
     // proff 11/06/98: Changed for high-res
     dcvars.fracstep = vis->fracstep;
@@ -1170,15 +1187,19 @@ static void R_DrawVisSprite(const vissprite_t *vis)
 
     dcvars.x = vis->x1;
 
+#if defined MACHINE_80186
+    if (dcvars.colormap)
+        R_DrawSpriteColumns(&dcvars, patch, frac, vis->xiscale);
+    else
+#endif
     while (dcvars.x < VIEWWINDOWWIDTH)
     {
         const column_t __far* column = (const column_t __far*) ((const byte __far*)patch + (uint16_t)patch->columnofs[frac >> FRACBITS]);
 #if defined MACHINE_80186
-        if (dcvars.colormap)
-            R_DrawMaskedColumnSprite(&dcvars, column);
-        else
-#endif
+        R_DrawMaskedColumn(R_DrawFuzzColumn, &dcvars, column);
+#else
         R_DrawMaskedColumn(colfunc, &dcvars, column);
+#endif
 
         frac += vis->xiscale;
 
@@ -1705,7 +1726,7 @@ fixed_t FixedDivIntegers(uint16_t a, uint16_t b);
 
 #define SPR_FLIPPED(s, r) (s->flipmask & (1 << r))
 
-static void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
+WALL_STATIC void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
 {
     const fixed_t fx = thing->x;
     const fixed_t fy = thing->y;
@@ -1856,6 +1877,7 @@ static void R_ProjectSprite (mobj_t __far* thing, int16_t lightlevel)
         vis->colormap = R_LoadColorMap(lightlevel); // diminished light
 }
 
+#if !defined MACHINE_80186
 //
 // R_AddSprites
 // During BSP traversal, this adds sprites by sector.
@@ -1882,6 +1904,7 @@ static void R_AddSprites(subsector_t __far* subsec, int16_t lightlevel)
   for (thing = sec->thinglist; thing; thing = thing->snext)
     R_ProjectSprite(thing, lightlevel);
 }
+#endif
 
 
 #if defined FLAT_WALL
@@ -1925,8 +1948,8 @@ static uint16_t CACHE_ENTRY(int16_t column, int16_t texture)
 	return column | (texture << 8);
 }
 
-static byte __far columnCache[MAX_CACHE_ENTRIES*128];
-static uint16_t columnCacheEntries[MAX_CACHE_ENTRIES];
+WALL_STATIC byte __far columnCache[MAX_CACHE_ENTRIES*128];
+WALL_STATIC uint16_t columnCacheEntries[MAX_CACHE_ENTRIES];
 
 static uint16_t FindColumnCacheItem(int16_t texture, int16_t column)
 {
@@ -2677,13 +2700,14 @@ WALL_STATIC void R_RecalcLineFlags(void)
 }
 
 
+#if !defined MACHINE_80186
 // CPhipps -
 // R_ClipWallSegment
 //
 // Replaces the old R_Clip*WallSegment functions. It draws bits of walls in those
 // columns which aren't solid, and updates the solidcol[] array appropriately
 
-WALL_STATIC void R_ClipWallSegment(int16_t first, int16_t last, const boolean solid)
+static void R_ClipWallSegment(int16_t first, int16_t last, const boolean solid)
 {
     byte *p;
     while (first < last)
@@ -2714,6 +2738,7 @@ WALL_STATIC void R_ClipWallSegment(int16_t first, int16_t last, const boolean so
         }
     }
 }
+#endif
 
 //
 // R_ClearClipSegs
@@ -2796,6 +2821,10 @@ static void R_AddLine(const seg_t __far* line)
 }
 #endif
 
+#if defined MACHINE_80186
+// In p_minda.asm. It does what R_AddSprites(), R_Subsector() and R_RenderBSPNode() do.
+void R_RenderBSPNode(int16_t bspnum);
+#else
 //
 // R_Subsector
 // Determine floor/ceiling planes.
@@ -2872,9 +2901,6 @@ static void R_Subsector(int16_t num)
 //  if some part of the bbox might be visible.
 //
 
-#if defined MACHINE_80186
-boolean R_CheckBBox(const int16_t __far* bspcoord);
-#else
 static const byte checkcoord[12][4] =
 {
   {3,0,2,1},
@@ -2942,7 +2968,6 @@ static boolean R_CheckBBox(const int16_t __far* bspcoord)
 
     return true;
 }
-#endif
 
 //Render a BSP subsector if bspnum is a leaf node.
 //Return false if bspnum is frame node.
@@ -3058,6 +3083,7 @@ static void R_RenderBSPNode(int16_t bspnum)
 		R_RenderBSPNode(bsp->children[side ^ 1]);
 }
 #endif
+#endif
 
 
 static void R_ClearDrawSegs(void)
@@ -3068,6 +3094,9 @@ static void R_ClearDrawSegs(void)
 static void R_ClearClipSegs (void)
 {
     memset(solidcol, 0, VIEWWINDOWWIDTH);
+#if defined MACHINE_80186
+    opencolumns = VIEWWINDOWWIDTH;
+#endif
 }
 
 

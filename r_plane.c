@@ -34,7 +34,11 @@
 
 
 #if defined FLAT_SPAN
+#if defined MACHINE_80186
+int16_t nukage;		// used by R_RenderBSPNode() in p_minda.asm
+#else
 static int16_t nukage;
+#endif
 #else
 static int16_t firstflat;
 static int16_t  animated_flat_basepic;
@@ -65,6 +69,7 @@ static visplane_t __far*__far* freehead;
 //
 
 #if defined FLAT_SPAN
+#if !defined MACHINE_80186	// R_RenderBSPNode() in p_minda.asm does it itself
 plane_color_t R_GetPlaneColor(int16_t picnum, int16_t lightlevel)
 {
 	const uint8_t* colormap = R_LoadColorMap(lightlevel);
@@ -72,12 +77,9 @@ plane_color_t R_GetPlaneColor(int16_t picnum, int16_t lightlevel)
 	if (picnum == -3)
 		picnum = nukage;
 
-#if defined TANDY2000
-	return (plane_color_t)&colormap[picnum];	// a color is several bytes
-#else
 	return colormap[picnum];
-#endif
 }
+#endif
 
 #else
 
