@@ -58,23 +58,67 @@ def read_wad(path):
 
 
 def is_seldom_read(name):
-    """Is it only read between levels, or for a menu?"""
-    return (name in MAPLUMPS or name in SELDOM or name.startswith(('DEMO', 'M_', 'WI')))
+    """Is it only read between levels, or for a menu? Or is it a sprite that's
+    hardly ever seen: the player and the bosses of the last level?"""
+    return (name in MAPLUMPS or name in SELDOM
+            or name.startswith(('DEMO', 'M_', 'WI', 'PLAY', 'BOSS', 'BAL7')))
+
+
+SECTOR = 512
+
+
+def name_code(name):
+    """The game finds lumps by this, see W_GetNameCode() in w_wad.c"""
+    code = 0
+    for word in struct.unpack('<4H', name.encode('ascii').ljust(8, b'\0')):
+        code = (code * 93 + word) & 0xffff
+    return code
 
 
 def write_wad(path, lumps):
     """The directory keeps the order of the lumps, but the data of the lumps
     that are read while playing comes first. To get to a position in a file,
-    DOS follows the chain of clusters from the start."""
-    body, position = bytearray(), {}
-    for i in sorted(range(len(lumps)), key=lambda i: is_seldom_read(lumps[i][0])):
-        position[i] = 12 + len(body)
-        body += lumps[i][1]
+    DOS follows the chain of clusters from the start.
+
+    DOS reads the first and the last sector of a lump separately if they aren't
+    completely part of it. So big lumps start at the start of a sector, and small
+    ones never cross the end of one. They go into the gaps behind the big ones."""
+    names = {name for name, _ in lumps}
+    if len({name_code(name) for name in names}) != len(names):
+        sys.exit('Two lumps have names with the same code, so the game would mix them up')
+
+    body, position = bytearray(12), {}
+
+    def align():
+        body.extend(bytes(-len(body) % SECTOR))
+
+    for seldom in (False, True):
+        group = [i for i in range(len(lumps)) if is_seldom_read(lumps[i][0]) == seldom]
+        small = sorted((i for i in group if len(lumps[i][1]) < SECTOR), key=lambda i: -len(lumps[i][1]))
+
+        def fill():
+            for i in small[:]:
+                if len(lumps[i][1]) <= -len(body) % SECTOR:
+                    position[i] = len(body)
+                    body.extend(lumps[i][1])
+                    small.remove(i)
+
+        for i in group:
+            if len(lumps[i][1]) >= SECTOR:
+                fill()
+                align()
+                position[i] = len(body)
+                body.extend(lumps[i][1])
+        while small:
+            fill()
+            align()
+    align()
+
     directory = bytearray()
     for i, (name, data) in enumerate(lumps):
         directory += struct.pack('<II8s', position[i], len(data), name.encode('ascii'))
     with open(path, 'wb') as f:
-        f.write(struct.pack('<4sII', b'IWAD', len(lumps), 12 + len(body)) + body + directory)
+        f.write(struct.pack('<4sII', b'IWAD', len(lumps), len(body)) + body[12:] + directory)
 
 
 def posts(patch):

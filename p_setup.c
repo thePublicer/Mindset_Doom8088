@@ -664,4 +664,7 @@ void P_Init (void)
     P_InitSwitchList();
     P_InitPicAnims();
     R_InitSprites();
+#if defined MACHINE_80186
+    W_ForgetNames();	// only R_InitSprites() needs them
+#endif
 }

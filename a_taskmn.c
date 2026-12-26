@@ -74,6 +74,13 @@ typedef struct
 #define MINDSET_TICK			2983	// 2.5 ms
 #define MINDSET_DEFAULT_TICKS	22		// 55 ms
 
+// The timers of the 80186. Each time timer 2 reaches its maximum, DMA channel 0
+// refreshes a row of the memory and timer 0, the system timer, counts one up.
+#define TIMER0_COUNT			0xff50
+#define TIMER0_MAXCOUNT_A		0xff52
+#define TIMER2_COUNT			0xff60
+#define TIMER2_MAXCOUNT			0xff62
+
 #elif defined TANDY2000
 // Timer 0 of the 80186 counts at 2 MHz. The BIOS lets it interrupt every 10 ms
 // and needs to be called that often. The rates are still counted in 1193182 Hz.
@@ -109,6 +116,42 @@ TASK_STATIC volatile rate_t taskServiceCount = 0;
 static boolean isTS_Installed = false;
 
 
+#if defined MINDSET
+/*---------------------------------------------------------------------
+   Function: TS_SetSlowRefresh
+
+   Refreshes the memory half as often, so the 80186 can use the bus more.
+   That's less often than memory chips need according to their data
+   sheets, so it's only done with -slowrefresh. TS_SetClockSpeed() must be
+   called afterwards, because this changes the speed of timer 0 too.
+---------------------------------------------------------------------*/
+
+static boolean isRefreshSlow = false;
+
+static void TS_SetSlowRefresh(boolean slow)
+{
+	static uint16_t biosMaxCount;
+
+	if (slow == isRefreshSlow)
+		return;
+
+	if (slow)
+		biosMaxCount = inpw(TIMER2_MAXCOUNT);
+
+	_disable();
+
+	// A timer only stops at exactly its maximum. Start at 0, because if it's
+	// already past the new one, there's no refresh until it has wrapped around.
+	outpw(TIMER2_COUNT, 0);
+	outpw(TIMER2_MAXCOUNT, slow ? biosMaxCount * 2 : biosMaxCount);
+
+	_enable();
+
+	isRefreshSlow = slow;
+}
+#endif
+
+
 /*---------------------------------------------------------------------
    Function: TS_SetClockSpeed
 
@@ -139,6 +182,15 @@ static void TS_SetClockSpeed(int32_t speed)
 	regs.h.ah = 0x34;	// set system timer rate
 	regs.w.cx = ticks;
 	int86(0xee, &regs, &regs);
+
+	if (isRefreshSlow)
+	{
+		// The BIOS doesn't know that timer 0 counts at half the speed
+		uint16_t count = inpw(TIMER0_MAXCOUNT_A);
+		_disable();
+		outpw(TIMER0_COUNT, 0);
+		outpw(TIMER0_MAXCOUNT_A, count / 2);
+	}
 #elif defined TANDY2000
 	if (0 < speed && speed < TANDY2000_BIOS_RATE)
 		taskServiceRate = speed;
@@ -218,6 +270,11 @@ static void TS_Startup(void)
 
 		replaceInterrupt(OldInt8, NewInt8, TIMERINT, TS_ServiceSchedule);
 
+#if defined MINDSET
+		// The caller sets the clock speed
+		TS_SetSlowRefresh(M_CheckParm("-slowrefresh") != 0);
+#endif
+
 		isTS_Installed = true;
 	}
 }
@@ -233,6 +290,9 @@ void TS_Shutdown(void)
 {
 	if (isTS_Installed)
 	{
+#if defined MINDSET
+		TS_SetSlowRefresh(false);
+#endif
 		TS_SetClockSpeed(0);
 
 		restoreInterrupt(TIMERINT, OldInt8, NewInt8);

@@ -87,7 +87,23 @@ static FILE* fileWAD;
 
 static int16_t numlumps;
 
-static filelump_t __far* fileinfo;
+#if defined MACHINE_80186
+// The names take up more than half of the directory, so there's only a code of
+// every name. That leaves more memory for graphics. The names themselves are
+// only there until W_ForgetNames().
+typedef struct
+{
+  int32_t  filepos;
+  uint16_t size;
+  uint16_t namecode;
+} fileinfo_t;
+
+static filelump_t __far* directory;
+#else
+typedef filelump_t fileinfo_t;
+#endif
+
+static fileinfo_t __far* fileinfo;
 
 #if !defined MACHINE_80186
 static	// used by R_StoreWallRange() in i_vminda.asm
@@ -238,6 +254,15 @@ typedef struct
   int32_t  infotableofs;
 } wadinfo_t;
 
+#if defined MACHINE_80186
+// Every name in the WAD has another code, see write_wad() in tools/mindwad.py
+static uint16_t W_GetNameCode(const uint16_t __far* name)
+{
+	return ((name[0] * 93u + name[1]) * 93u + name[2]) * 93u + name[3];
+}
+#endif
+
+
 void W_Init(void)
 {
 	printf("\tadding " WAD_FILE "\n");
@@ -257,8 +282,21 @@ void W_Init(void)
 	wadinfo_t header;
 	readfunc(&header, 0, sizeof(header));
 
+#if defined MACHINE_80186
+	fileinfo  = Z_MallocStatic(header.numlumps * sizeof(fileinfo_t));
+	directory = Z_MallocStatic(header.numlumps * sizeof(filelump_t));
+	readfunc(directory, header.infotableofs, sizeof(filelump_t) * header.numlumps);
+
+	for (int16_t i = 0; i < header.numlumps; i++)
+	{
+		fileinfo[i].filepos  = directory[i].filepos;
+		fileinfo[i].size     = directory[i].size;
+		fileinfo[i].namecode = W_GetNameCode((const uint16_t __far*)directory[i].name);
+	}
+#else
 	fileinfo = Z_MallocStatic(header.numlumps * sizeof(filelump_t));
 	readfunc(fileinfo, header.infotableofs, sizeof(filelump_t) * header.numlumps);
+#endif
 
 	lumpcache = Z_MallocStatic(header.numlumps * sizeof(*lumpcache));
 	_fmemset(lumpcache, 0, header.numlumps * sizeof(*lumpcache));
@@ -273,10 +311,25 @@ void W_Shutdown(void)
 }
 
 
+#if defined MACHINE_80186
+// Only until W_ForgetNames()
+const char __far* PUREFUNC W_GetNameForNum(int16_t num)
+{
+	return directory[num].name;
+}
+
+
+void W_ForgetNames(void)
+{
+	Z_Free(directory);
+	directory = NULL;
+}
+#else
 const char __far* PUREFUNC W_GetNameForNum(int16_t num)
 {
 	return fileinfo[num].name;
 }
+#endif
 
 
 //
@@ -291,15 +344,14 @@ uint16_t PUREFUNC W_LumpLength(int16_t num)
 
 
 #if defined MACHINE_80186
-// Compares the 5th and 6th characters of the names of count lumps, count > 0.
-// Returns how many lumps are left, including the first one that has the same
-// characters, or 0.
-static int16_t W_FindName(const char __far* name, uint16_t chars, int16_t count);
-#pragma aux W_FindName =		\
+// Looks for the code of a name in count lumps, count > 0. Returns how many lumps
+// are left, including the one with that name, or 0.
+static int16_t W_FindNameCode(const uint16_t __far* namecode, uint16_t code, int16_t count);
+#pragma aux W_FindNameCode =	\
 	"next:"						\
-	"cmp ax, es:[bx+4]"			\
+	"cmp ax, es:[bx]"			\
 	"je found"					\
-	"add bx, 16"				\
+	"add bx, 8"					\
 	"loop next"					\
 	"found:"					\
 	parm [es bx] [ax] [cx]		\
@@ -317,21 +369,9 @@ int16_t PUREFUNC W_GetNumForName(const char *name)
 	strncpy(name8, name, sizeof(name8));
 
 #if defined MACHINE_80186
-	// There are more than a thousand names, and starting a level looks up lots of them
-	const uint16_t* name4 = (const uint16_t*)name8;
-	int16_t i = 0;
-
-	while (i < numlumps)
-	{
-		i = numlumps - W_FindName(fileinfo[i].name, name4[2], numlumps - i);
-		if (i < numlumps)
-		{
-			const uint16_t __far* lumpname4 = (const uint16_t __far*)fileinfo[i].name;
-			if (lumpname4[0] == name4[0] && lumpname4[1] == name4[1] && lumpname4[3] == name4[3])
-				return i;
-			i++;
-		}
-	}
+	int16_t i = numlumps - W_FindNameCode(&fileinfo[0].namecode, W_GetNameCode((const uint16_t*)name8), numlumps);
+	if (i < numlumps)
+		return i;
 #else
 #if BACKWARDS
 	for (int16_t i = numlumps - 1; i >= 0; i--)
@@ -353,14 +393,14 @@ int16_t PUREFUNC W_GetNumForName(const char *name)
 
 void W_ReadLumpByNum(int16_t num, void __far* ptr)
 {
-	const filelump_t __far* lump = &fileinfo[num];
+	const fileinfo_t __far* lump = &fileinfo[num];
 	readfunc(ptr, lump->filepos, lump->size);
 }
 
 
 const void __far* PUREFUNC W_GetLumpByNumAutoFree(int16_t num)
 {
-	const filelump_t __far* lump = &fileinfo[num];
+	const fileinfo_t __far* lump = &fileinfo[num];
 
 	void __far* ptr = Z_MallocLevel(lump->size, NULL);
 
@@ -369,25 +409,62 @@ const void __far* PUREFUNC W_GetLumpByNumAutoFree(int16_t num)
 }
 
 
-static void __far* PUREFUNC W_GetLumpByNumWithUser(int16_t num, void __far*__far* user)
-{
-	const filelump_t __far* lump = &fileinfo[num];
-
-	void __far* ptr = Z_MallocStaticWithUser(lump->size, user);
-
-	readfunc(ptr, lump->filepos, lump->size);
-	return ptr;
-}
-
-
 int16_t W_GetFirstInt16(int16_t num)
 {
-	const filelump_t __far* lump = &fileinfo[num];
+	const fileinfo_t __far* lump = &fileinfo[num];
 
 	int16_t firstInt16;
 
 	readfunc(&firstInt16, lump->filepos, sizeof(int16_t));
 	return firstInt16;
+}
+
+
+#if defined MACHINE_80186
+const void __far* PUREFUNC W_TryGetLumpByNum(int16_t num)
+{
+	void __far*__far* user = &lumpcache[num];
+
+	if (*user)
+		Z_ChangeTagToStatic(*user);
+	else
+	{
+		const fileinfo_t __far* lump = &fileinfo[num];
+
+		void __far* ptr = Z_TryMallocStaticWithUser(lump->size, user);
+		if (ptr)
+		{
+			readfunc(ptr, lump->filepos, lump->size);
+			*user = ptr;
+		}
+	}
+
+	return *user;
+}
+
+
+const void __far* PUREFUNC W_GetLumpByNum(int16_t num)
+{
+	const void __far* ptr = W_TryGetLumpByNum(num);
+	if (!ptr)
+		I_Error("W_GetLumpByNum: failed to allocate %u B", W_LumpLength(num));
+	return ptr;
+}
+
+
+boolean PUREFUNC W_IsLumpCached(int16_t num)
+{
+	return lumpcache[num] != NULL;
+}
+#else
+static void __far* PUREFUNC W_GetLumpByNumWithUser(int16_t num, void __far*__far* user)
+{
+	const fileinfo_t __far* lump = &fileinfo[num];
+
+	void __far* ptr = Z_MallocStaticWithUser(lump->size, user);
+
+	readfunc(ptr, lump->filepos, lump->size);
+	return ptr;
 }
 
 
@@ -420,3 +497,4 @@ const void __far* PUREFUNC W_TryGetLumpByNum(int16_t num)
 	else
 		return NULL;
 }
+#endif

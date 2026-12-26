@@ -597,6 +597,73 @@ static uint32_t Z_GetTotalFreeMemory(void)
 #define MINFRAGMENT		64
 
 
+#if defined MACHINE_80186
+// Looks for blocks next to each other that are free or can be purged, and that
+// are big enough together. Nothing is purged before they're found, because
+// reading it again takes long.
+static memblock_t __far* Z_MakeRoom(uint32_t size)
+{
+	memblock_t __far* rover = segmentToPointer(mainzone_rover_segment);
+
+	// if there is a free block behind the rover, back up over it
+	memblock_t __far* previous_block = segmentToPointer(rover->prev);
+	if (!previous_block->user)
+		rover = previous_block;
+
+	segment_t start_segment = rover->prev;
+	segment_t first_segment = pointerToSegment(rover);
+	uint32_t  room          = 0;
+	boolean   skipped       = false;
+
+	while (true)
+	{
+		if (pointerToSegment(rover) == start_segment)
+		{
+			// scanned all the way around the list
+			if (!skipped)
+				return NULL;
+
+			// try again, without sparing what was used recently
+			skipped = false;
+			room    = 0;
+		}
+		else if (rover->user && rover->tag < PU_PURGELEVEL)
+			room = 0;
+		else if (rover->user && rover->tag == PU_CACHE_RECENT)
+		{
+			// give it a second chance
+			rover->tag = PU_CACHE;
+			skipped = true;
+			room    = 0;
+		}
+		else
+		{
+			if (room == 0)
+				first_segment = pointerToSegment(rover);
+			room += rover->size;
+			if (room >= size)
+				break;
+		}
+
+		rover = segmentToPointer(rover->next);
+	}
+
+	// Free blocks are merged, but the next pointers stay intact
+	segment_t end_segment   = rover->next;
+	segment_t block_segment = first_segment;
+	while (block_segment != end_segment)
+	{
+		memblock_t __far* block = segmentToPointer(block_segment);
+		block_segment = block->next;
+		if (block->user)
+			Z_FreeBlock(block);
+	}
+
+	return segmentToPointer(first_segment);
+}
+#endif
+
+
 static void __far* Z_TryMalloc(uint16_t size, int8_t tag, void __far*__far* user)
 {
     size = (size + (PARAGRAPH_SIZE - 1)) & ~(PARAGRAPH_SIZE - 1);
@@ -609,6 +676,11 @@ static void __far* Z_TryMalloc(uint16_t size, int8_t tag, void __far*__far* user
     // account for size of block header
     size += PARAGRAPH_SIZE;
 
+#if defined MACHINE_80186
+    memblock_t __far* base = Z_MakeRoom(size);
+    if (!base)
+        return NULL;
+#else
     // if there is a free block behind the rover,
     //  back up over them
     memblock_t __far* base = segmentToPointer(mainzone_rover_segment);
@@ -619,24 +691,11 @@ static void __far* Z_TryMalloc(uint16_t size, int8_t tag, void __far*__far* user
 
     memblock_t __far* rover   = base;
     segment_t   start_segment = base->prev;
-#if defined MACHINE_80186
-    boolean     skipped = false;
-#endif
 
     do
     {
         if (pointerToSegment(rover) == start_segment)
         {
-#if defined MACHINE_80186
-            // try again, without sparing what was used recently
-            if (skipped)
-            {
-                skipped = false;
-                base = rover = segmentToPointer(rover->next);
-                continue;
-            }
-#endif
-
             // scanned all the way around the list
             return NULL;
         }
@@ -649,15 +708,6 @@ static void __far* Z_TryMalloc(uint16_t size, int8_t tag, void __far*__far* user
                 //  so move base past it
                 base = rover = segmentToPointer(rover->next);
             }
-#if defined MACHINE_80186
-            else if (rover->tag == PU_CACHE_RECENT)
-            {
-                // Reading it again takes long, so give it a second chance
-                rover->tag = PU_CACHE;
-                skipped = true;
-                base = rover = segmentToPointer(rover->next);
-            }
-#endif
             else
             {
                 // free the rover block (adding the size to base)
@@ -673,6 +723,7 @@ static void __far* Z_TryMalloc(uint16_t size, int8_t tag, void __far*__far* user
             rover = segmentToPointer(rover->next);
 
     } while (base->user || base->size < size);
+#endif
     // found a block big enough
 
     int32_t newblock_size = base->size - size;
@@ -748,6 +799,14 @@ void __far* Z_MallocStaticWithUser(uint16_t size, void __far*__far* user)
 {
 	return Z_Malloc(size, PU_STATIC, user);
 }
+
+
+#if defined MACHINE_80186
+void __far* Z_TryMallocStaticWithUser(uint16_t size, void __far*__far* user)
+{
+	return Z_TryMalloc(size, PU_STATIC, user);
+}
+#endif
 
 
 void __far* Z_MallocLevel(uint16_t size, void __far*__far* user)

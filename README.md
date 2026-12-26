@@ -122,6 +122,7 @@ Watch what it looks like on a real PC [here](https://www.youtube.com/watch?v=oAX
 |-nosfx               |Disable sound effects|
 |-nosound             |Disable sound effects|
 |-timedemo demo3      |Run benchmark        |
+|-slowrefresh         |Mindset only: a bit faster, but risky, see [Mindset](#mindset)|
 
 ## Building:
 1) Install [gcc-ia16](https://launchpad.net/%7Etkchia/+archive/ubuntu/build-ia16) (including [libi86](https://gitlab.com/tkchia/libi86)) and [NASM](https://www.nasm.us) on Ubuntu.
@@ -183,16 +184,20 @@ It needs a hard disk and DOS.
 
 3) Convert `DOOM1.WAD` of the VGA version of Doom8088: `python3 tools/mindwad.py DOOM1.WAD MINDSET/DOOMMIND.WAD`
 
-4) Copy `DOOM8088.EXE` and `DOOMMIND.WAD` to the same directory on the Mindset. The game reads the WAD faster with `FILES=20` in `CONFIG.SYS`.
+4) Copy `DOOM8088.EXE` and `DOOMMIND.WAD` to the same directory on the Mindset. The game reads the WAD faster with `FILES=20` in `CONFIG.SYS`. A `DOOMMIND.WAD` of an older version still works, but converting it again makes the game a bit faster.
 
 Speed of demo3 on an emulated Mindset II, in frames per second. `-timedemo` runs the game logic once per frame. When
 playing, the game logic runs up to four times per frame to keep up, so that's slower:
 
 |Effective resolution|`-timedemo`|Playing|
 |--------------------|-----------|-------|
-|30x128              |5.5        |2.9    |
-|60x128              |4.3        |2.5    |
+|30x128              |5.6        |3.0    |
+|60x128              |4.3        |2.6    |
 |120x128             |2.9        |1.9    |
+
+**`-slowrefresh`:**
+
+`DOOM8088 -slowrefresh` makes the game about 4% faster on the emulator, by refreshing the memory half as often while playing. That's less often than memory chips need according to their data sheets. Most chips can probably handle it, but if yours can't, the game can crash or write wrong data to the disk. So only try it with a disk that you have a backup of. It hasn't been tested on a real Mindset, and an emulator can't show this problem. The game sets the normal rate again when you quit.
 
 ## Tandy 2000
 There's also a version for the [Tandy 2000](https://en.wikipedia.org/wiki/Tandy_2000), a 1983 computer with an 8 MHz 80186 that runs MS-DOS, but isn't IBM PC compatible enough for the other versions.
@@ -217,6 +222,6 @@ Speed of demo3 on an emulated Tandy 2000 with 768 kB, in frames per second:
 
 |Effective resolution|`-timedemo`|Playing|
 |--------------------|-----------|-------|
-|30x128              |5.9        |3.5    |
-|60x128              |4.4        |2.8    |
+|30x128              |5.9        |3.6    |
+|60x128              |4.4        |2.9    |
 |120x128             |2.4        |1.8    |

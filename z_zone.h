@@ -39,6 +39,9 @@ boolean Z_IsEnoughFreeMemory(uint16_t size);
 void __far* Z_TryMallocStatic(uint16_t size);
 void __far* Z_MallocStatic(uint16_t size);
 void __far* Z_MallocStaticWithUser(uint16_t size, void __far*__far* user); 
+#if defined MACHINE_80186
+void __far* Z_TryMallocStaticWithUser(uint16_t size, void __far*__far* user);
+#endif
 void __far* Z_MallocLevel(uint16_t size, void __far*__far* user);
 void __far* Z_CallocLevel(uint16_t size);
 void __far* Z_CallocLevSpec(uint16_t size);
